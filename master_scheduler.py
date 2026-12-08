@@ -59,6 +59,7 @@ from datetime import datetime, date, time as dtime
 from pathlib import Path
 from core.market_schedule import is_weekend, is_trading_day_calendar, verify_market_open_live, is_calendar_holiday
 from core.job_notifier import send_system_alert_sync
+from core.config_manager import load_bot_config
 
 # ปรับ Standard Output Encoding สำหรับ Windows
 if sys.platform == "win32":
@@ -92,6 +93,7 @@ JOB_SCRIPTS = {
     "buy_scanner": ROOT_DIR / "jobs" / "run_buy_scanner.py",
     "sell_monitor": ROOT_DIR / "jobs" / "run_sell_monitor.py",
     "sync_orders": ROOT_DIR / "jobs" / "sync_order_status.py",
+    "intraday_market_sync": ROOT_DIR / "jobs" / "run_intraday_market_sync.py",
     "task_update": ROOT_DIR / "taskUpdate.py",
 }
 
@@ -224,11 +226,18 @@ class SchedulerEngine(threading.Thread):
             "buy_scanner": "",
             "sell_monitor": "",
             "sync_orders": "",
+            "intraday_market_sync": "",
             "task_update": "",
             "sync_orders_close": "",
             "failover_check": "",
             "api_key_expiry_check": ""
         }
+        self.last_run_time = {
+            "sell_monitor": None,
+            "intraday_market_sync": None,
+        }
+        self._last_cfg_minute = ""
+        self._cached_intraday_cfg = {}
         self.current_date = None
         self.is_market_day_today = True
         self.market_holiday_reason = ""
@@ -346,6 +355,14 @@ class SchedulerEngine(threading.Thread):
             # รันเฉพาะเมื่อตลาดเปิดทำการจริง (live_market_open ไม่เป็น False)
             # -------------------------------------------------------------
             if is_market_hours(cur_time) and self.is_market_day_today and (self.live_market_open is not False):
+                if self._last_cfg_minute != current_minute_str:
+                    self._last_cfg_minute = current_minute_str
+                    self._cached_intraday_cfg = load_bot_config().get("intraday_sync", {})
+
+                port_interval_min = max(1, int(self._cached_intraday_cfg.get("port_sync_interval_min", 10)))
+                market_sync_enabled = bool(self._cached_intraday_cfg.get("market_sync_enabled", True))
+                market_interval_min = max(30, int(self._cached_intraday_cfg.get("market_sync_interval_min", 240)))
+
                 # 4.1 Sync Order Status: รันทุกๆ 5 นาที (00, 05, 10, ..., 55)
                 if cur_minute % 5 == 0:
                     if self.last_run_minute["sync_orders"] != current_minute_str:
@@ -356,13 +373,28 @@ class SchedulerEngine(threading.Thread):
                             daemon=True
                         ).start()
 
-                # 4.2 Sell Monitor: เฝ้าระวัง Stop Loss ทุกๆ 10 นาที (00, 10, 20, ..., 50)
-                if cur_minute % 10 == 0:
-                    if self.last_run_minute["sell_monitor"] != current_minute_str:
-                        self.last_run_minute["sell_monitor"] = current_minute_str
+                # 4.2 Sell Monitor + Intraday Port Sync: รันตาม port_sync_interval_min (ค่าเริ่มต้น 10 นาที)
+                last_sm = self.last_run_time["sell_monitor"]
+                sm_due = (last_sm is None) or ((now - last_sm).total_seconds() >= port_interval_min * 60)
+                if sm_due and self.last_run_minute["sell_monitor"] != current_minute_str:
+                    self.last_run_minute["sell_monitor"] = current_minute_str
+                    self.last_run_time["sell_monitor"] = now
+                    threading.Thread(
+                        target=run_job_subprocess,
+                        args=("sell_monitor", JOB_SCRIPTS["sell_monitor"]),
+                        daemon=True
+                    ).start()
+
+                # 4.3 Intraday Market Sync (ทั้งตลาด): รันตาม market_sync_interval_min (ค่าเริ่มต้น 240 นาที) หลัง Failover 10:02
+                if market_sync_enabled and cur_time >= dtime(10, 5, 0):
+                    last_ms = self.last_run_time["intraday_market_sync"]
+                    ms_due = (last_ms is None) or ((now - last_ms).total_seconds() >= market_interval_min * 60)
+                    if ms_due and self.last_run_minute["intraday_market_sync"] != current_minute_str:
+                        self.last_run_minute["intraday_market_sync"] = current_minute_str
+                        self.last_run_time["intraday_market_sync"] = now
                         threading.Thread(
                             target=run_job_subprocess,
-                            args=("sell_monitor", JOB_SCRIPTS["sell_monitor"]),
+                            args=("intraday_market_sync", JOB_SCRIPTS["intraday_market_sync"]),
                             daemon=True
                         ).start()
 

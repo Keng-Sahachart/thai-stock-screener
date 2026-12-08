@@ -88,7 +88,7 @@ def is_market_open(min_consensus: float = 0.6) -> bool:
 
     return open_ratio >= min_consensus
         
-def main(endDateFix=None):
+def main(endDateFix=None, force_today: bool = False):
     investor = Investor( **cfg.args_Investor )
     equity = investor.Equity(account_no=os.getenv("account_no"))
     market = investor.MarketData()
@@ -154,8 +154,8 @@ def main(endDateFix=None):
 
         #หาวันเริ่มของแต่ละตัว ---
         start_dt_obj = get_last_stock_date(conn, symbol)
-        # ถ้าวันล่าสุดที่หาได้ คือวันนี้หรืออนาคต (กรณีข้อมูลอัพเดตแล้ว) ให้ข้าม
-        if start_dt_obj >= date.today():
+        # ถ้าวันล่าสุดที่หาได้ คือวันนี้หรืออนาคต (กรณีข้อมูลอัพเดตแล้ว) ให้ข้าม ยกเว้นเมื่อ force_today=True
+        if start_dt_obj > date.today() or (start_dt_obj == date.today() and not force_today):
             print(f"Skipping {symbol}: Already up to date.")
             continue
         startDate = start_dt_obj.strftime("%Y-%m-%d")

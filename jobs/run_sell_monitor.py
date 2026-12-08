@@ -82,6 +82,18 @@ async def check_and_execute_sells(ignore_market_hours: bool = False):
             await notify_job_finish("Run Sell Monitor", elapsed_seconds=time.time() - start_t, summary=f"ข้ามการทำงาน ({mkt_reason})")
             return {"status": "skipped", "reason": mkt_reason, "triggers_count": 0, "sold_count": 0}
 
+    # อัปเดตราคาพอร์ตสดและขยับ Step/Breakeven/ATR Trailing Stop ระหว่างวัน
+    intraday_cfg = config.get("intraday_sync", {})
+    if intraday_cfg.get("port_sync_enabled", True):
+        try:
+            import update.updatePort as uport
+            from core.position_tracker import sync_active_positions
+            uport.UpdatePortfolio()
+            sync_active_positions()
+            print("🔄 [SELL MONITOR] อัปเดตราคาพอร์ตสดและ Trailing Stop ระหว่างวันเรียบร้อย")
+        except Exception as sync_err:
+            print(f"⚠️ [SELL MONITOR] อัปเดตพอร์ตสดระหว่างวันไม่สำเร็จ (ใช้ข้อมูลล่าสุดใน DB แทน): {sync_err}")
+
     conn = get_db_connection()
     bot = Bot(token=TOKEN, request=HTTPXRequest(connect_timeout=20.0, read_timeout=60.0))
 

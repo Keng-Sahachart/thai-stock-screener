@@ -52,9 +52,9 @@ def main(force: bool = False):
         uport.UpdatePortfolio()  # Update portfolio stock data
         uportinfo.main()  # Update portfolio account info
 
-        # ถ้าเวลาเกิน 18:00 น. ให้ดึงราคาหุ้นสิ้นวัน ของวันนั้นเลย แต่ถ้ายังไม่ถึง 17:00 น. ให้ดึงราคาหุ้นของวันก่อนหน้า (กรณีวันนั้นยังไม่ปิดตลาด)
+        # ถ้าเวลาเกิน 17:00 น. ให้ดึงราคาหุ้นสิ้นวัน ของวันนั้นเลย แต่ถ้ายังไม่ถึง 17:00 น. ให้ดึงราคาหุ้นของวันก่อนหน้า (กรณีวันนั้นยังไม่ปิดตลาด)
         endDateFix = None if datetime.now().time() > datetime.strptime("17:00:00", "%H:%M:%S").time() else (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
-        usp.main(endDateFix=endDateFix)  # Update stock prices
+        usp.main(endDateFix=endDateFix, force_today=(endDateFix is None))  # Update stock prices
 
         # compute technical indicators and trading signals
         ################################ com_ind.main()  # Compute technical indicators

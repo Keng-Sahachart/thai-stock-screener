@@ -7,10 +7,18 @@
 # -*- coding: utf-8 -*-
 
 import os
+import sys
 import json
+from pathlib import Path
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from core.tick_utils import adjust_price_by_ticks
 
 load_dotenv()
 
@@ -55,6 +63,74 @@ def calculate_initial_stop_loss(entry_price: float, atr14: float, quote_type: st
 
     return round(final_sl, 4)
 
+def calculate_trailing_stop_for_position(
+    entry_price: float,
+    current_price: float,
+    prev_max: float,
+    initial_sl: float,
+    prev_trailing: float = None,
+    atr14: float = None,
+    quote_type: str = "EQUITY",
+    config: dict = None,
+):
+    """
+    คำนวณ max_price_reached และ trailing_stop_loss ใหม่จาก:
+    1) Breakeven Stop (อย่างน้อย +1 Tick เหนือทุน)
+    2) Step Trailing Stop (ขั้นบันไดแบบ %)
+    3) Dynamic ATR Trailing Stop
+    """
+    curr_p = float(current_price or 0.0)
+    base_max = float(prev_max or curr_p or 0.0)
+    new_max = max(base_max, curr_p)
+
+    if not entry_price or entry_price <= 0:
+        return new_max, prev_trailing
+
+    entry_p = float(entry_price)
+    init_sl = float(initial_sl)
+    max_gain_pct = round(((new_max - entry_p) / entry_p) * 100.0, 4)
+    risk_cfg = (config or {}).get("risk_management", {})
+
+    potential_candidates = []
+    if prev_trailing is not None:
+        potential_candidates.append(float(prev_trailing))
+
+    # 1. Breakeven Stop (ล็อกเท่าทุน + buffer และอย่างน้อย +1 Tick เหนือทุน)
+    be_cfg = risk_cfg.get("breakeven_stop", {})
+    if be_cfg.get("enabled", True) and max_gain_pct >= float(be_cfg.get("trigger_profit_pct", 2.0)):
+        be_buffer_pct = float(be_cfg.get("buffer_pct", 0.3))
+        be_price = round(entry_p * (1.0 + (be_buffer_pct / 100.0)), 4)
+        tick_floor = adjust_price_by_ticks(entry_p, 1)
+        be_stop_price = max(be_price, tick_floor)
+        if be_stop_price > init_sl:
+            potential_candidates.append(be_stop_price)
+
+    # 2. Step Trailing Stop (ขั้นบันได %)
+    step_cfg = risk_cfg.get("step_trailing_stop", {})
+    if step_cfg.get("enabled", True):
+        for step in step_cfg.get("steps", []):
+            trig_pct = float(step.get("trigger_profit_pct", 0.0))
+            lock_pct = float(step.get("lock_profit_pct", 0.0))
+            min_ticks = int(step.get("min_ticks_above_entry", 1))
+            if trig_pct > 0 and max_gain_pct >= trig_pct:
+                step_price = round(entry_p * (1.0 + (lock_pct / 100.0)), 4)
+                if min_ticks > 0:
+                    step_price = max(step_price, adjust_price_by_ticks(entry_p, min_ticks))
+                if step_price > init_sl:
+                    potential_candidates.append(step_price)
+
+    # 3. Dynamic ATR Trailing Stop
+    if atr14 and float(atr14) > 0 and new_max > entry_p:
+        multipliers = risk_cfg.get("atr_multiplier", {})
+        mult = float(multipliers.get(quote_type or "EQUITY", multipliers.get("DEFAULT", 2.0)))
+        atr_trailing = round(new_max - (float(atr14) * mult), 4)
+        if atr_trailing > init_sl:
+            potential_candidates.append(atr_trailing)
+
+    new_trailing = max(potential_candidates) if potential_candidates else prev_trailing
+    return new_max, new_trailing
+
+
 def sync_active_positions():
     config = load_config()
     excluded_symbols = set(config.get("excluded_symbols", []))
@@ -72,6 +148,7 @@ def sync_active_positions():
                     c.quote_type,
                     i.atr14,
                     b.id AS position_id,
+                    b.entry_price,
                     b.initial_stop_loss,
                     b.max_price_reached,
                     b.trailing_stop_loss
@@ -102,38 +179,18 @@ def sync_active_positions():
                     prev_max = float(row["max_price_reached"] or mkt_price)
                     prev_trailing = float(row["trailing_stop_loss"]) if row["trailing_stop_loss"] else None
                     initial_sl = float(row["initial_stop_loss"])
+                    entry_p = float(row["entry_price"] or row["average_price"] or 0)
 
-                    new_max = max(prev_max, mkt_price)
-                    new_trailing = prev_trailing
-
-                    # 1. ตรวจสอบ Breakeven Stop
-                    be_cfg = config.get("risk_management", {}).get("breakeven_stop", {})
-                    be_enabled = be_cfg.get("enabled", True)
-                    be_trigger_pct = float(be_cfg.get("trigger_profit_pct", 2.0))
-                    be_buffer_pct = float(be_cfg.get("buffer_pct", 0.3))
-
-                    entry_p = float(row["average_price"])
-                    max_gain_pct = ((new_max - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
-
-                    potential_candidates = []
-                    if prev_trailing:
-                        potential_candidates.append(prev_trailing)
-
-                    # เมื่อราคาทำ New High กำไรถึงเกณฑ์ Breakeven ให้ยก SL มาล็อกเสมอตัวทันที
-                    if be_enabled and max_gain_pct >= be_trigger_pct and entry_p > 0:
-                        be_stop_price = round(entry_p * (1.0 + (be_buffer_pct / 100.0)), 4)
-                        if be_stop_price > initial_sl:
-                            potential_candidates.append(be_stop_price)
-
-                    # 2. Dynamic Trailing Stop จาก ATR
-                    if atr and new_max > entry_p:
-                        mult = config.get("risk_management", {}).get("atr_multiplier", {}).get(q_type, 2.0)
-                        potential_trailing = round(new_max - (atr * mult), 4)
-                        if potential_trailing > initial_sl:
-                            potential_candidates.append(potential_trailing)
-
-                    if potential_candidates:
-                        new_trailing = max(potential_candidates)
+                    new_max, new_trailing = calculate_trailing_stop_for_position(
+                        entry_price=entry_p,
+                        current_price=mkt_price,
+                        prev_max=prev_max,
+                        initial_sl=initial_sl,
+                        prev_trailing=prev_trailing,
+                        atr14=atr,
+                        quote_type=q_type,
+                        config=config,
+                    )
 
                     cur.execute("""
                         UPDATE bot_active_positions

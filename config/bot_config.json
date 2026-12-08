@@ -46,6 +46,14 @@
         "enabled": false,
         "description": "true = ส่งข้อความแจ้งเตือนเข้า Telegram เมื่อ Background Jobs (Cron) เริ่มและสิ้นสุดการทำงาน, false = ปิดการแจ้งเตือน"
     },
+    "intraday_sync": {
+        "port_sync_enabled": true,
+        "port_sync_interval_min": 10,
+        "market_sync_enabled": true,
+        "market_sync_interval_min": 240,
+        "market_sync_compute_indicators": false,
+        "description": "port_sync_interval_min: รอบดึงราคาพอร์ต+อัปเดต Trailing Stop ระหว่างวัน (นาที), market_sync_interval_min: รอบดึงราคาหุ้นทั้งตลาดระหว่างวัน (นาที, 180-240 เพื่อถนอม SD Card)"
+    },
     "tick_execution": {
         "buy_ticks": -1,
         "sell_profit_ticks": 1,
@@ -76,6 +84,27 @@
             "trigger_profit_pct_desc": "เมื่อราคาทำ New High กำไรถึง 2.0% จะยก Trailing Stop มาล็อกเท่าทุนทันที",
             "buffer_pct": 0.3,
             "buffer_pct_desc": "ล็อกที่ราคา ทุน + 0.3% คลุมค่าคอมมิชชั่นซื้อขาย"
+        },
+        "step_trailing_stop": {
+            "desc": "ระบบล็อกกำไรแบบขั้นบันได (%) เพื่อป้องกันหุ้นที่ค่อยๆ ขึ้น 2-5% แล้วไหลลงจนติดลบ",
+            "enabled": true,
+            "steps": [
+                {
+                    "trigger_profit_pct": 2.0,
+                    "lock_profit_pct": 0.5,
+                    "min_ticks_above_entry": 1
+                },
+                {
+                    "trigger_profit_pct": 3.5,
+                    "lock_profit_pct": 1.5,
+                    "min_ticks_above_entry": 1
+                },
+                {
+                    "trigger_profit_pct": 5.0,
+                    "lock_profit_pct": 3.0,
+                    "min_ticks_above_entry": 1
+                }
+            ]
         },
         "max_position_pct": 0.2,
         "default_shares_per_trade": 100,

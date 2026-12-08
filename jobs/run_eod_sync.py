@@ -26,6 +26,7 @@ sys.path.append(str(ROOT_DIR))
 
 from dotenv import load_dotenv
 from core.job_notifier import notify_job_start, notify_job_finish
+from core.position_tracker import calculate_trailing_stop_for_position, sync_active_positions
 
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -60,7 +61,6 @@ async def sync_eod_portfolio():
 
         # ซิงค์หุ้นที่ถือในพอร์ตจริงให้มี Position ติดตามความปลอดภัยครบถ้วน
         try:
-            from core.position_tracker import sync_active_positions
             sync_active_positions()
         except Exception as pt_err:
             print(f"⚠️ ซิงค์ Position พอร์ตสิ้นวันไม่สำเร็จ: {pt_err}")
@@ -72,13 +72,15 @@ async def sync_eod_portfolio():
                     b.id, b.symbol, b.entry_price, b.initial_stop_loss,
                     b.max_price_reached, b.trailing_stop_loss, b.current_volume,
                     p.high AS today_high, p.close AS today_close,
-                    i.atr14
+                    i.atr14, c.quote_type
                 FROM public.bot_active_positions b
                 JOIN (
                     SELECT symbol, high, close, date
                     FROM public.stock_price_history
                     WHERE date = (SELECT MAX(date) FROM public.stock_price_history)
                 ) p ON b.symbol = p.symbol
+                LEFT JOIN public.master_stock_classification c
+                    ON b.symbol = c.symbol
                 LEFT JOIN public.mv_stock_indicators i 
                     ON b.symbol = i.symbol AND p.date = i.trade_date
                 WHERE b.status = 'OPEN';
@@ -92,38 +94,20 @@ async def sync_eod_portfolio():
                 init_sl = float(pos["initial_stop_loss"])
                 prev_trailing = float(pos["trailing_stop_loss"]) if pos["trailing_stop_loss"] else None
                 atr = float(pos["atr14"]) if pos["atr14"] else None
-
-                # ขยับ Max Price Reached ตามราคาปิดสูงสุด (Highest Close) เพื่อตัด Noise จากไส้เทียนบน
-                new_max = max(curr_max, close_p)
-                new_trailing = prev_trailing
-
-                # 1. ตรวจสอบ Breakeven Stop
-                be_cfg = config.get("risk_management", {}).get("breakeven_stop", {})
-                be_enabled = be_cfg.get("enabled", True)
-                be_trigger_pct = float(be_cfg.get("trigger_profit_pct", 2.0))
-                be_buffer_pct = float(be_cfg.get("buffer_pct", 0.3))
-
+                q_type = pos.get("quote_type") or "EQUITY"
                 entry_p = float(pos["entry_price"])
-                max_gain_pct = ((new_max - entry_p) / entry_p) * 100.0 if entry_p > 0 else 0.0
 
-                potential_candidates = []
-                if prev_trailing:
-                    potential_candidates.append(prev_trailing)
-
-                # เมื่อราคาปิดสูงสุด (Highest Close) กำไรถึงเกณฑ์ ให้ยก Trailing มาล็อกเท่าทุนทันที
-                if be_enabled and max_gain_pct >= be_trigger_pct and entry_p > 0:
-                    be_stop_price = round(entry_p * (1.0 + (be_buffer_pct / 100.0)), 4)
-                    if be_stop_price > init_sl:
-                        potential_candidates.append(be_stop_price)
-
-                # 2. ATR Trailing Stop
-                if atr and new_max > entry_p:
-                    candidate_trailing = round(new_max - (atr * 2.0), 4)
-                    if candidate_trailing > init_sl:
-                        potential_candidates.append(candidate_trailing)
-
-                if potential_candidates:
-                    new_trailing = max(potential_candidates)
+                # ขยับ Max Price Reached ตามราคาปิดสูงสุด (Highest Close) และคำนวณ Step/Breakeven/ATR Trailing
+                new_max, new_trailing = calculate_trailing_stop_for_position(
+                    entry_price=entry_p,
+                    current_price=close_p,
+                    prev_max=curr_max,
+                    initial_sl=init_sl,
+                    prev_trailing=prev_trailing,
+                    atr14=atr,
+                    quote_type=q_type,
+                    config=config,
+                )
 
                 cur.execute("""
                     UPDATE public.bot_active_positions
