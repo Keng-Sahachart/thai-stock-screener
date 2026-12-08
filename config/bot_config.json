@@ -63,11 +63,11 @@
         "risk_per_trade_pct": 0.01,
         "hard_cut_loss_pct": -10.0,
         "safety_clamp": {
-            "desc":"ควบคุม % ของ INITIAL_SL_HIT",
+            "desc": "ควบคุม % ของ INITIAL_SL_HIT",
             "min_stop_pct": 4.0,
-            "min_stop_pct_desc" :"กรอบ SL ขั้นต่ำ",
+            "min_stop_pct_desc": "กรอบ SL ขั้นต่ำ",
             "max_stop_pct": 5.5,
-            "max_stop_pct_desc":"เพดานจำกัดขาดทุนเริ่มต้นสูงสุด"
+            "max_stop_pct_desc": "เพดานจำกัดขาดทุนเริ่มต้นสูงสุด"
         },
         "breakeven_stop": {
             "desc": "ระบบยก Stop Loss มาล็อกเสมอตัว (Breakeven) เมื่อราคาทำ New High กำไรถึงเป้าแรก",
@@ -80,11 +80,11 @@
         "max_position_pct": 0.2,
         "default_shares_per_trade": 100,
         "atr_multiplier": {
-            "desc":"ตัวคูณความผันผวน ATR สำหรับหุ้นทั่วไป (ATR x 2.0)",
+            "desc": "ตัวคูณความผันผวน ATR สำหรับหุ้นทั่วไป (ATR x 2.0)",
             "EQUITY": 2.0,
-            "EQUITY_desc":"หุ้นทั่วไป (ATR x 2.0)",
+            "EQUITY_desc": "หุ้นทั่วไป (ATR x 2.0)",
             "ETF": 3.0,
-            "ETF_desc":"หุ้นที่เป็น ETF",
+            "ETF_desc": "หุ้นที่เป็น ETF",
             "MUTUALFUND": 3.0,
             "DEFAULT": 2.0
         }
@@ -93,5 +93,19 @@
         "NOBLE-W3"
     ],
     "tradingview_chart_url_template": "https://th.tradingview.com/chart/sYR6pQNG/?symbol=SET%3A{symbol}",
+    "settrade_api": {
+        "expire_date": "2026-12-08",
+        "warn_days": [
+            30,
+            14,
+            7,
+            3,
+            2,
+            1,
+            0
+        ],
+        "last_warned_date": null,
+        "updated_at": "2026-12-03 22:23:54"
+    },
     "//": "test comment :  "
 }

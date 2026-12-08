@@ -22,6 +22,8 @@ DESCRIPTION :  ตัวจัดการปุ่มกดโต้ตอบ�
 
 import os
 import json
+import html
+import asyncio
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -281,6 +283,32 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer("🔄 กำลังรีเฟรชข้อมูลโควตา...")
         from bot.telegram_app import cmd_ai_credit
         await cmd_ai_credit(update, context)
+        return
+
+    if action == "test_api_key":
+        await query.answer("🧪 กำลังทดสอบ Settrade API...")
+        from core.settrade_key_manager import test_settrade_connection, get_api_key_status
+        ok, msg, details = await asyncio.to_thread(test_settrade_connection)
+        status = get_api_key_status()
+        if ok:
+            line_avail = details.get("line_available")
+            acc_str = f"\n• Line Available: <code>{line_avail:,.2f} บาท</code>" if line_avail is not None else ""
+            reply = (
+                f"✅ <b>ทดสอบการเชื่อมต่อ Settrade API สำเร็จ!</b>\n"
+                f"• App ID: <code>{html.escape(status['app_id_masked'])}</code>\n"
+                f"• PTT Last: <code>{details.get('ptt_last')}</code> ({details.get('market_status')})"
+                f"{acc_str}\n"
+                f"• สถานะวันหมดอายุ: <b>{html.escape(status['status_text'])}</b>"
+            )
+        else:
+            reply = (
+                f"❌ <b>เชื่อมต่อ Settrade API ไม่สำเร็จ!</b>\n"
+                f"• App ID: <code>{html.escape(status['app_id_masked'])}</code>\n"
+                f"• สาเหตุ: <code>{html.escape(msg)}</code>\n\n"
+                f"💡 เปลี่ยนคีย์ใหม่ได้ด้วย:\n"
+                f"<code>/set_api_key &lt;APP_ID&gt; &lt;APP_SECRET&gt; [DD/MM/YYYY]</code>"
+            )
+        await query.message.reply_text(reply, parse_mode="HTML")
         return
 
     if action == "run_scan_ai":

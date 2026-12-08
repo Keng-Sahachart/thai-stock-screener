@@ -25,6 +25,7 @@ DESCRIPTION : และดักฟัง Event จากปุ่มกด ,ร
 import os
 import sys
 import time
+import html
 import asyncio
 from datetime import datetime
 import psycopg2
@@ -306,6 +307,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /task_update [force] - รันงานอัปเดตราคา Indicators สิ้นวัน และซิงค์ Trailing Stop\n"
         "• /exclude [add|del|list] &lt;SYM&gt; - เพิ่ม/ลบ/ดูหุ้นที่ยกเว้นใน config\n"
         "• /notify_job [on|off] - เปิด/ปิดการแจ้งเตือนรอบรัน Background Jobs (Crontab)\n"
+        "• /api_key - 🔑 ดูสถานะ Settrade API Key และวันหมดอายุ\n"
+        "• /set_api_key &lt;ID&gt; &lt;SECRET&gt; [วันหมดอายุ] - เปลี่ยน Settrade API Key\n"
+        "• /set_api_expire &lt;DD/MM/YYYY&gt; - 📅 ตั้งวันหมดอายุ API Key\n"
     )
     await update.message.reply_text(msg, parse_mode="HTML")
 
@@ -2053,14 +2057,207 @@ async def cmd_auto_sell(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     await update.message.reply_text(reply_msg, parse_mode="HTML", reply_markup=keyboard)
 
+
+def _is_authorized_chat(update: Update) -> bool:
+    """ตรวจสอบว่าคำสั่งถูกส่งมาจากแชทเจ้าของบอท (TELEGRAM_CHAT_ID)"""
+    allowed = os.getenv("TELEGRAM_CHAT_ID")
+    if not allowed:
+        return True
+    chat = update.effective_chat
+    return chat is not None and str(chat.id) == str(allowed).strip()
+
+
+def _format_api_key_status_message(status: dict) -> str:
+    """จัดรูปแบบข้อความแสดงสถานะ Settrade API Key และวันหมดอายุ"""
+    exp_display = status["expire_date_thai"] if status.get("expire_date_thai") else "<i>ยังไม่ได้ตั้งค่า</i>"
+    warn_days_str = ", ".join(str(d) for d in status.get("warn_days", []))
+    updated_at = status.get("updated_at") or "-"
+
+    return (
+        f"🔑 <b>สถานะ Settrade Open API Key</b>\n\n"
+        f"• App ID: <code>{html.escape(status['app_id_masked'])}</code>\n"
+        f"• Broker / App Code: <code>{html.escape(str(status['broker_id']))} / {html.escape(str(status['app_code']))}</code>\n"
+        f"• Account No: <code>{html.escape(status['account_no_masked'])}</code>\n"
+        f"• วันหมดอายุ: {exp_display}\n"
+        f"• สถานะอายุคีย์: <b>{html.escape(status['status_text'])}</b>\n"
+        f"• แจ้งเตือนล่วงหน้า: <code>{warn_days_str}</code> วัน (และทุกวันเมื่อเหลือ ≤ 3 วัน)\n"
+        f"• อัปเดตล่าสุด: <code>{html.escape(str(updated_at))}</code>\n\n"
+        f"🛠️ <b>คำสั่งจัดการ:</b>\n"
+        f"• เปลี่ยนคีย์ + วันหมดอายุ:\n"
+        f"  <code>/set_api_key &lt;APP_ID&gt; &lt;APP_SECRET&gt; [DD/MM/YYYY]</code>\n"
+        f"• ตั้ง/แก้เฉพาะวันหมดอายุ:\n"
+        f"  <code>/set_api_expire &lt;DD/MM/YYYY&gt;</code> <i>(รองรับทั้ง ค.ศ. และ พ.ศ.)</i>"
+    )
+
+
+async def cmd_api_key(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/api_key - ดูสถานะ Settrade API Key และวันหมดอายุ"""
+    if not _is_authorized_chat(update):
+        await update.message.reply_text("⛔ ไม่มีสิทธิ์ใช้งานคำสั่งนี้")
+        return
+
+    from core.settrade_key_manager import get_api_key_status
+    status = get_api_key_status()
+    msg = _format_api_key_status_message(status)
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🧪 ทดสอบการเชื่อมต่อ Settrade API", callback_data="test_api_key")]
+    ])
+    await update.message.reply_text(msg, parse_mode="HTML", reply_markup=keyboard)
+
+
+async def cmd_set_api_key(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/set_api_key <APP_ID> <APP_SECRET> [EXPIRE_DATE] - ทดสอบและเปลี่ยน Settrade API Key"""
+    if not _is_authorized_chat(update):
+        await update.message.reply_text("⛔ ไม่มีสิทธิ์ใช้งานคำสั่งนี้")
+        return
+
+    args = [a.strip() for a in (context.args or []) if a.strip()]
+    if len(args) < 2:
+        await update.message.reply_text(
+            "🔑 <b>วิธีเปลี่ยน Settrade API Key ผ่าน Telegram</b>\n\n"
+            "พิมพ์คำสั่งในรูปแบบ:\n"
+            "<code>/set_api_key &lt;APP_ID&gt; &lt;APP_SECRET&gt; [วันหมดอายุ]</code>\n\n"
+            "<b>ตัวอย่าง:</b>\n"
+            "• <code>/set_api_key MyAppId123 MySecret456 15/03/2027</code>\n"
+            "• <code>/set_api_key MyAppId123 MySecret456 2027-03-15</code>\n"
+            "• <code>/set_api_key MyAppId123 MySecret456 15/03/2570</code> <i>(รองรับ พ.ศ.)</i>\n\n"
+            "🔒 <i>ระบบจะทดสอบคีย์กับ Settrade จริงก่อนบันทึก และลบข้อความที่มีรหัสลับออกจากแชทให้อัตโนมัติ</i>",
+            parse_mode="HTML"
+        )
+        return
+
+    new_app_id = args[0]
+    new_app_secret = args[1]
+    exp_date_str = args[2] if len(args) >= 3 else None
+
+    # พยายามลบข้อความต้นทางที่มี app_secret เพื่อความปลอดภัย
+    try:
+        await update.message.delete()
+    except Exception:
+        pass
+
+    from core.settrade_key_manager import (
+        parse_expiry_date,
+        test_settrade_connection,
+        update_settrade_keys,
+        set_api_expiry_date,
+        format_thai_date,
+        mask_secret,
+    )
+
+    parsed_exp = None
+    if exp_date_str:
+        try:
+            parsed_exp = parse_expiry_date(exp_date_str)
+        except ValueError as ve:
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=f"❌ <b>รูปแบบวันหมดอายุไม่ถูกต้อง:</b> {html.escape(str(ve))}\n<i>(ยังไม่ได้เปลี่ยนแปลง API Key)</i>",
+                parse_mode="HTML"
+            )
+            return
+
+    status_msg = await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text="⏳ กำลังทดสอบเชื่อมต่อ Settrade API ด้วยคีย์ใหม่..."
+    )
+
+    ok, err_or_msg, details = await asyncio.to_thread(
+        test_settrade_connection, new_app_id, new_app_secret
+    )
+    if not ok:
+        await status_msg.edit_text(
+            f"❌ <b>ทดสอบคีย์ใหม่ไม่ผ่าน — ยกเลิกการบันทึก</b>\n"
+            f"• App ID: <code>{html.escape(mask_secret(new_app_id))}</code>\n"
+            f"• สาเหตุ: <code>{html.escape(err_or_msg)}</code>\n\n"
+            f"<i>ระบบยังคงใช้ API Key เดิมใน .env ต่อไป</i>",
+            parse_mode="HTML"
+        )
+        return
+
+    try:
+        update_settrade_keys(new_app_id, new_app_secret)
+        if parsed_exp is not None:
+            set_api_expiry_date(parsed_exp)
+    except Exception as save_err:
+        await status_msg.edit_text(
+            f"❌ <b>คีย์ผ่านการทดสอบ แต่บันทึกไฟล์ไม่สำเร็จ:</b>\n<code>{html.escape(str(save_err))}</code>",
+            parse_mode="HTML"
+        )
+        return
+
+    line_avail = details.get("line_available")
+    acc_line = f"\n• Line Available: <code>{line_avail:,.2f} บาท</code>" if line_avail is not None else ""
+    exp_line = f"\n• วันหมดอายุ: <code>{html.escape(format_thai_date(parsed_exp))}</code>" if parsed_exp else "\n• วันหมดอายุ: <i>ยังไม่ได้ระบุ (ตั้งเพิ่มได้ด้วย /set_api_expire)</i>"
+
+    await status_msg.edit_text(
+        f"✅ <b>อัปเดต Settrade API Key สำเร็จ!</b>\n\n"
+        f"• App ID: <code>{html.escape(mask_secret(new_app_id))}</code>\n"
+        f"• สถานะเชื่อมต่อ: 🟢 ใช้งานได้ทันที (PTT Last: <code>{details.get('ptt_last')}</code>)"
+        f"{acc_line}"
+        f"{exp_line}\n\n"
+        f"🔒 <i>ข้อความรหัสลับถูกลบออกจากแชทแล้ว (หากยังมีสิทธิ์ลบ)</i>",
+        parse_mode="HTML"
+    )
+
+
+async def cmd_set_api_expire(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/set_api_expire <DD/MM/YYYY | YYYY-MM-DD> - ตั้งหรืออัปเดตวันหมดอายุของ Settrade API Key"""
+    if not _is_authorized_chat(update):
+        await update.message.reply_text("⛔ ไม่มีสิทธิ์ใช้งานคำสั่งนี้")
+        return
+
+    args = [a.strip() for a in (context.args or []) if a.strip()]
+    if not args:
+        await update.message.reply_text(
+            "📅 <b>วิธีตั้งวันหมดอายุ Settrade API Key</b>\n\n"
+            "พิมพ์: <code>/set_api_expire &lt;วันหมดอายุ&gt;</code>\n"
+            "<b>ตัวอย่าง:</b>\n"
+            "• <code>/set_api_expire 15/03/2027</code>\n"
+            "• <code>/set_api_expire 2027-03-15</code>\n"
+            "• <code>/set_api_expire 15/03/2570</code> <i>(รองรับ พ.ศ.)</i>",
+            parse_mode="HTML"
+        )
+        return
+
+    from core.settrade_key_manager import parse_expiry_date, set_api_expiry_date, get_api_key_status
+    try:
+        exp_date = parse_expiry_date(args[0])
+    except ValueError as ve:
+        await update.message.reply_text(
+            f"❌ <b>รูปแบบวันที่ไม่ถูกต้อง:</b> {html.escape(str(ve))}",
+            parse_mode="HTML"
+        )
+        return
+
+    set_api_expiry_date(exp_date)
+    status = get_api_key_status()
+    await update.message.reply_text(
+        f"✅ <b>บันทึกวันหมดอายุ Settrade API Key สำเร็จ!</b>\n\n"
+        f"• วันหมดอายุ: <code>{html.escape(status['expire_date_thai'] or '')}</code>\n"
+        f"• สถานะ: <b>{html.escape(status['status_text'])}</b>\n"
+        f"• ระบบจะแจ้งเตือนอัตโนมัติเมื่อเหลือ ≤ 30, 14, 7 และทุกวันเมื่อเหลือ ≤ 3 วัน",
+        parse_mode="HTML"
+    )
+
+
 async def post_init(application):
     """ส่งข้อความแจ้งเตือนเมื่อบอทเริ่มทำงานใหม่"""
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
     if chat_id:
         try:
+            startup_text = "🤖 <b>Stock Trading Bot Service Started</b>\nระบบพร้อมรับคำสั่งแล้ว พิมพ์ /help เพื่อดูคำสั่งทั้งหมด"
+            try:
+                from core.settrade_key_manager import get_api_key_status, build_expiry_alert_message
+                api_status = get_api_key_status()
+                if api_status.get("days_remaining") is not None and api_status["days_remaining"] <= 7:
+                    startup_text += "\n\n" + build_expiry_alert_message(api_status)
+            except Exception:
+                pass
+
             await application.bot.send_message(
                 chat_id=chat_id,
-                text="🤖 <b>Stock Trading Bot Service Started</b>\nระบบพร้อมรับคำสั่งแล้ว พิมพ์ /help เพื่อดูคำสั่งทั้งหมด",
+                text=startup_text,
                 parse_mode="HTML"
             )
         except Exception as e:
@@ -2118,6 +2315,12 @@ def main():
     app.add_handler(CommandHandler("notify_job", cmd_notify_job))
     app.add_handler(CommandHandler("holidays", cmd_holidays))
     app.add_handler(CommandHandler("holiday", cmd_holidays))
+    app.add_handler(CommandHandler("api_key", cmd_api_key))
+    app.add_handler(CommandHandler("apikey", cmd_api_key))
+    app.add_handler(CommandHandler("set_api_key", cmd_set_api_key))
+    app.add_handler(CommandHandler("set_apikey", cmd_set_api_key))
+    app.add_handler(CommandHandler("set_api_expire", cmd_set_api_expire))
+    app.add_handler(CommandHandler("set_expire", cmd_set_api_expire))
     app.add_handler(CallbackQueryHandler(handle_signal_callback)) # ดักฟังปุ่ม Inline Keyboard ของสัญญาณซื้อ
 
     print("🚀 Telegram Bot Service is running with Safety Controls...")

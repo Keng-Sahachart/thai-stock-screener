@@ -226,7 +226,8 @@ class SchedulerEngine(threading.Thread):
             "sync_orders": "",
             "task_update": "",
             "sync_orders_close": "",
-            "failover_check": ""
+            "failover_check": "",
+            "api_key_expiry_check": ""
         }
         self.current_date = None
         self.is_market_day_today = True
@@ -274,6 +275,17 @@ class SchedulerEngine(threading.Thread):
             )
             threading.Thread(target=send_system_alert_sync, args=(alert_text,), daemon=True).start()
             logger.info(f"📢 ส่งแจ้งเตือนวันหยุดนักขัตฤกษ์เข้า Telegram เรียบร้อย ({self.market_holiday_reason})")
+
+        # -------------------------------------------------------------
+        # ตรวจสอบและแจ้งเตือนอายุ Settrade API Key วันละ 1 ครั้ง (เวลา 08:45 น. เป็นต้นไป)
+        # -------------------------------------------------------------
+        if (now.hour > 8 or (now.hour == 8 and now.minute >= 45)) and self.last_run_minute["api_key_expiry_check"] != today.isoformat():
+            self.last_run_minute["api_key_expiry_check"] = today.isoformat()
+            try:
+                from core.settrade_key_manager import check_and_notify_api_expiry
+                threading.Thread(target=check_and_notify_api_expiry, daemon=True).start()
+            except Exception as exp_err:
+                logger.warning(f"⚠️ ตรวจสอบวันหมดอายุ API Key ไม่สำเร็จ: {exp_err}")
 
         # -------------------------------------------------------------
         # หากเป็นวันทำการตามปฏิทิน ให้ดำเนินการตามกำหนดการ

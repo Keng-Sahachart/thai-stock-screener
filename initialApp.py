@@ -12,6 +12,14 @@ args_Investor = {
                     "is_auto_queue": False 
 }
 
+
+def reload_investor_args() -> dict:
+    """โหลดค่า app_id / app_secret จาก .env ใหม่และอัปเดต args_Investor ใน Memory ทันที"""
+    load_dotenv(override=True)
+    args_Investor["app_id"] = os.getenv("app_id")
+    args_Investor["app_secret"] = os.getenv("app_secret")
+    return args_Investor
+
 # postgresqldb_args = {
 #     'database': os.getenv("posql_db"),
 #     'user': os.getenv("posql_u"),
