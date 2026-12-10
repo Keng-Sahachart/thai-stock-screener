@@ -262,12 +262,26 @@ def build_status_text(config: dict, job_notify_on: bool) -> str:
     job_notify_str = "🟢 เปิด (ON)" if job_notify_on else "🔴 ปิด (OFF)"
     excluded_list = config.get("excluded_symbols", [])
 
+    try:
+        from core.settrade_key_manager import get_api_key_status
+        api_st = get_api_key_status()
+        api_id_masked = html.escape(api_st.get("app_id_masked") or "-")
+        exp_thai = html.escape(api_st.get("expire_date_thai") or "ยังไม่ได้ตั้งค่า")
+        api_status_text = html.escape(api_st.get("status_text") or "-")
+        api_line = (
+            f"• Settrade API Key: <code>{api_id_masked}</code>\n"
+            f"• วันหมดอายุ API Key: <code>{exp_thai}</code> ({api_status_text})\n"
+        )
+    except Exception:
+        api_line = "• วันหมดอายุ API Key: <i>ไม่สามารถตรวจสอบได้</i>\n"
+
     msg = (
         f"⚙️ <b>สถานะการทำงานของระบบบอท</b>\n"
         f"• โหมดเทรดปัจจุบัน: <b>{mode_str}</b>\n"
         f"• ปฏิทินวันทำการ SET: <b>{cal_str}</b>\n"
         f"• สถานะตลาดขณะนี้: <b>{mkt_str}</b>\n"
         f"• แจ้งเตือน Background Jobs: <b>{job_notify_str}</b>\n"
+        f"{api_line}"
         f"------------------------------------\n"
         f"🛡️ <b>สถานะสวิตช์ขายอัตโนมัติ (Auto-Sell):</b>\n"
         f"• Hard Cut Loss (-10%): {cut_loss_str}\n"
@@ -279,7 +293,8 @@ def build_status_text(config: dict, job_notify_on: bool) -> str:
         f"<code>{', '.join(excluded_list)}</code>\n\n"
         f"👉 ปรับ Auto-Sell พิมพ์: <code>/auto_sell</code> หรือแตะปุ่มด้านล่าง\n"
         f"👉 ปรับการแจ้งเตือน Jobs พิมพ์: <code>/notify_job [on|off]</code>\n"
-        f"👉 ดูปฏิทินวันหยุดตลาด พิมพ์: <code>/holidays</code>"
+        f"👉 ดูปฏิทินวันหยุดตลาด พิมพ์: <code>/holidays</code>\n"
+        f"👉 จัดการ API Key พิมพ์: <code>/api_key</code>"
     )
     return msg
 
