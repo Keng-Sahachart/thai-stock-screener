@@ -100,7 +100,7 @@ def recalculate_stop_loss(entry_price: float, atr14: float = None) -> float:
     return round(candidate_sl, 4)
 
 
-def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: float, stop_loss_plan: float, atr14: float = None, buy_ticks: int = None, is_fixed_price: bool = None) -> dict:
+def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: float, stop_loss_plan: float, atr14: float = None, buy_ticks: int = None, is_fixed_price: bool = None, max_slippage_pct: float = None) -> dict:
     """ส่งคำสั่งซื้อจริงผ่าน Settrade Open API"""
     if buy_ticks is None:
         cfg_data = load_config()
@@ -136,10 +136,28 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
         else:
             # กรณีที่ 2: อนุมัติจากสัญญาณ Auto-Scanner หรือคำสั่งที่ต้องการราคาตลาดสด
             live_quote = get_realtime_quote(investor, symbol) # ดึงราคาตลาด
-            best_offer = live_quote.get("offer", 0.0) # ราคา Bid (ดีที่สุด)
+            best_offer = live_quote.get("offer", 0.0) # ราคา Best Offer
             last_price = live_quote.get("last", 0.0) # ราคาล่าสุด
-            base_p = best_offer if best_offer > 0 else (last_price if last_price > 0 else (target_price or 1.0)) # ราคาซื้อ = ราคา Bid > 0 ? ราคา Bid : ราคาล่าสุด > 0 ? ราคาล่าสุด : ราคาเป้าหมาย หรือ 1.0
-            buy_price = adjust_price_by_ticks(base_p, ticks=buy_ticks) if base_p > 0 else 1.0 # ราคาซื้อ = ราคา Bid > 0 ? ราคา Bid : ราคาล่าสุด > 0 ? ราคาล่าสุด : ราคาเป้าหมาย หรือ 1.0 + buy_ticks
+            base_p = best_offer if best_offer > 0 else (last_price if last_price > 0 else (target_price or 1.0))
+
+            # ตรวจสอบ Max Slippage Guard (ป้องกันไล่ราคาเปิดกระโดดเกินเพดาน)
+            if max_slippage_pct is not None and target_price and float(target_price) > 0 and base_p > 0:
+                slippage_pct = ((base_p - float(target_price)) / float(target_price)) * 100.0
+                if slippage_pct > float(max_slippage_pct):
+                    err_msg = (
+                        f"ราคาตลาดสด ({base_p:.2f}) กระโดดสูงกว่าราคาสัญญาณ ({float(target_price):.2f}) "
+                        f"+{slippage_pct:.2f}% เกินเพดาน {float(max_slippage_pct):.2f}%"
+                    )
+                    print(f"[SLIPPAGE GUARD] ข้ามคำสั่งซื้อ {symbol}: {err_msg}")
+                    return {
+                        "success": False,
+                        "skipped_slippage": True,
+                        "slippage_pct": round(slippage_pct, 2),
+                        "live_price": base_p,
+                        "error": err_msg,
+                    }
+
+            buy_price = adjust_price_by_ticks(base_p, ticks=buy_ticks) if base_p > 0 else 1.0
             live_sl = recalculate_stop_loss(buy_price, atr14) # คำนวณ Stop Loss ใหม่
 
         # 3. ดึงยอดเงินสด (Line Available) สดๆ จาก Settrade

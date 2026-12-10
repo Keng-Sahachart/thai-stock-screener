@@ -301,6 +301,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /release &lt;SYM&gt; - 👤 ปลดการดูแลหุ้น กลับไปเป็น Manual ตามเดิมทันที\n\n"
         "⚙️ <b>ควบคุมความปลอดภัยและการบำรุงรักษา:</b>\n"
         "• /status - ตรวจสอบโหมดเทรด (DRY_RUN/LIVE) และสวิตช์ความปลอดภัย\n"
+        "• /auto_buy [on|off|delay|max|source] - ตั้งค่า/เปิด/ปิดระบบซื้ออัตโนมัติ (AI + Delay)\n"
         "• /auto_sell [trailing|sl|cutloss|all] [on|off] - ตั้งค่า/เปิด/ปิดสวิตช์ Auto-Sell\n"
         "• /sell_monitor [force] - ตรวจสอบเงื่อนไขขายและ Stop Loss ของพอร์ตทันที\n"
         "• /update_port - ซิงค์ยอดเงินสดล่าสุดจาก Settrade API (หลังเติมเงิน)\n"
@@ -1954,6 +1955,76 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(msg, parse_mode="HTML", reply_markup=keyboard)
 
 
+async def cmd_auto_buy(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/auto_buy [on|off|delay <นาที>|max <จำนวน>|source <mode>] - จัดการระบบซื้ออัตโนมัติ"""
+    from core.config_manager import (
+        get_auto_buy_controls,
+        set_auto_buy_enabled,
+        set_auto_buy_delay,
+        set_auto_buy_max_picks,
+        set_auto_buy_source_mode,
+    )
+    from bot.callback_handlers import build_auto_buy_text, build_auto_buy_keyboard
+
+    def _fetch_today_queue():
+        c = get_db_connection()
+        try:
+            with c.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT * FROM public.bot_auto_buy_queue
+                    WHERE trade_date = CURRENT_DATE AND status = 'QUEUED'
+                    ORDER BY queue_id ASC;
+                """)
+                return cur.fetchall()
+        finally:
+            c.close()
+
+    args = [a.strip().lower() for a in context.args if a.strip()]
+    prefix = ""
+
+    if not args or args[0] in ("status", "list", "show", "ดู"):
+        pass
+    elif args[0] in ("on", "เปิด", "enable"):
+        set_auto_buy_enabled(True)
+        prefix = "🟢 <b>เปิดระบบ Auto-Buy แล้ว</b>\n\n"
+    elif args[0] in ("off", "ปิด", "disable"):
+        set_auto_buy_enabled(False)
+        prefix = "🔴 <b>ปิดระบบ Auto-Buy แล้ว (Kill Switch)</b>\n\n"
+    elif args[0] == "delay" and len(args) >= 2 and args[1].isdigit():
+        ok, val = set_auto_buy_delay(int(args[1]))
+        prefix = f"⏱️ <b>ตั้งเวลา Delay Auto-Buy เป็น {val} นาทีแล้ว</b>\n\n" if ok else "⚠️ บันทึกไม่สำเร็จ\n\n"
+    elif args[0] == "max" and len(args) >= 2 and args[1].isdigit():
+        ok, val = set_auto_buy_max_picks(int(args[1]))
+        prefix = f"📦 <b>ตั้งจำนวน Auto-Buy สูงสุด {val} ตัว/วันแล้ว</b>\n\n" if ok else "⚠️ บันทึกไม่สำเร็จ\n\n"
+    elif args[0] == "source" and len(args) >= 2:
+        ok, val = set_auto_buy_source_mode(args[1])
+        if ok:
+            prefix = f"🎯 <b>ตั้งแหล่งคัดกรองเป็น <code>{val}</code> แล้ว</b>\n\n"
+        else:
+            await update.message.reply_text(
+                "⚠️ ระบุ source เป็น <code>ai_only</code>, <code>logic_only</code> หรือ <code>ai_with_logic_fallback</code>",
+                parse_mode="HTML"
+            )
+            return
+    else:
+        await update.message.reply_text(
+            "⚠️ <b>รูปแบบคำสั่งไม่ถูกต้อง</b>\n"
+            "• <code>/auto_buy</code> — ดูสถานะและคิววันนี้\n"
+            "• <code>/auto_buy on</code> / <code>off</code> — เปิด/ปิด\n"
+            "• <code>/auto_buy delay 15</code> — ตั้งเวลา Delay (นาที)\n"
+            "• <code>/auto_buy max 2</code> — ตั้งจำนวนหุ้นสูงสุด/วัน\n"
+            "• <code>/auto_buy source ai_only|logic_only|ai_with_logic_fallback</code>",
+            parse_mode="HTML"
+        )
+        return
+
+    ctrl = get_auto_buy_controls()
+    queued_items = _fetch_today_queue()
+    msg = prefix + build_auto_buy_text(ctrl, queued_items)
+    kbd = build_auto_buy_keyboard(ctrl, queued_items)
+    await update.message.reply_text(msg, parse_mode="HTML", reply_markup=kbd)
+
+
 async def cmd_auto_sell(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/auto_sell [trailing|sl|cutloss|tech|all] [on|off] - จัดการสวิตช์ส่งคำสั่งขายอัตโนมัติ"""
     from core.config_manager import (
@@ -2302,6 +2373,8 @@ def main():
     app.add_handler(CommandHandler("unadopt", cmd_release))
 
     # --- 5. ควบคุมความปลอดภัยและการบำรุงรักษา (Safety & Maintenance) ---
+    app.add_handler(CommandHandler("auto_buy", cmd_auto_buy))
+    app.add_handler(CommandHandler("autobuy", cmd_auto_buy))
     app.add_handler(CommandHandler("auto_sell", cmd_auto_sell))
     app.add_handler(CommandHandler("autosell", cmd_auto_sell))
     app.add_handler(CommandHandler("sell_monitor", cmd_sell_monitor))

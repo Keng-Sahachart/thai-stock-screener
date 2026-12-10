@@ -85,6 +85,58 @@ def build_candidate_payload(conn, symbols: list = None, target_date: str = None,
         if symbols:
             symbols = symbols[:max_candidates]
 
+        # ดึง Portfolio Context จริง (เงินสดคงเหลือ, ยอดใช้ไปวันนี้, หุ้นที่ถืออยู่)
+        portfolio_context = {
+            "line_available_thb": 0.0,
+            "spent_today_thb": 0.0,
+            "buy_trades_today": 0,
+            "open_positions_count": 0,
+            "owned_symbols": [],
+        }
+        try:
+            cur.execute("""
+                SELECT line_available
+                FROM public.account_info_history
+                WHERE is_disabled = FALSE
+                ORDER BY import_date DESC LIMIT 1;
+            """)
+            acc_row = cur.fetchone()
+            if acc_row and acc_row.get("line_available") is not None:
+                portfolio_context["line_available_thb"] = round(float(acc_row["line_available"]), 2)
+
+            fee_buf = float(budget_cfg.get("fee_buffer_pct", 0.0025))
+            cur.execute("""
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(volume * COALESCE(executed_price, target_price) * (1.0 + %s)), 0.0) AS spent
+                FROM public.bot_orders
+                WHERE side = 'BUY'
+                  AND (created_at::date = CURRENT_DATE OR executed_at::date = CURRENT_DATE)
+                  AND status NOT IN ('REJECTED', 'CANCELLED');
+            """, (fee_buf,))
+            ord_row = cur.fetchone()
+            if ord_row:
+                portfolio_context["buy_trades_today"] = int(ord_row["cnt"] or 0)
+                portfolio_context["spent_today_thb"] = round(float(ord_row["spent"] or 0.0), 2)
+
+            cur.execute("""
+                SELECT symbol, current_volume, entry_price
+                FROM public.bot_active_positions
+                WHERE status = 'OPEN'
+                ORDER BY symbol ASC;
+            """)
+            pos_rows = cur.fetchall() or []
+            portfolio_context["open_positions_count"] = len(pos_rows)
+            portfolio_context["owned_symbols"] = [
+                {
+                    "symbol": r["symbol"],
+                    "shares": int(r["current_volume"] or 0),
+                    "entry_price": round(float(r["entry_price"] or 0.0), 2),
+                }
+                for r in pos_rows
+            ]
+        except Exception as pc_err:
+            print(f"[PayloadBuilder WARN] ไม่สามารถดึง portfolio_context ได้: {pc_err}")
+
         payload = {
             "market_date": target_date,
             "market_context": "SET Index Trading Strategy: MACD Momentum + Breakout Scanner with ATR Risk Clamps",
@@ -93,6 +145,7 @@ def build_candidate_payload(conn, symbols: list = None, target_date: str = None,
                 "max_amount_per_day_thb": day_limit_thb,
                 "safety_clamp_stop_loss_pct": "4.0% - 5.5%"
             },
+            "portfolio_context": portfolio_context,
             "candidates_count": len(symbols),
             "candidates": []
         }

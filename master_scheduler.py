@@ -91,6 +91,7 @@ JOB_SCRIPTS = {
     "telegram_bot": ROOT_DIR / "bot" / "telegram_app.py",
     "port_scanner": ROOT_DIR / "jobs" / "run_port_scanner.py",
     "buy_scanner": ROOT_DIR / "jobs" / "run_buy_scanner.py",
+    "auto_buy_executor": ROOT_DIR / "jobs" / "run_auto_buy_executor.py",
     "sell_monitor": ROOT_DIR / "jobs" / "run_sell_monitor.py",
     "sync_orders": ROOT_DIR / "jobs" / "sync_order_status.py",
     "intraday_market_sync": ROOT_DIR / "jobs" / "run_intraday_market_sync.py",
@@ -224,6 +225,7 @@ class SchedulerEngine(threading.Thread):
         self.last_run_minute = {
             "port_scanner": "",
             "buy_scanner": "",
+            "auto_buy_executor": "",
             "sell_monitor": "",
             "sync_orders": "",
             "intraday_market_sync": "",
@@ -235,6 +237,7 @@ class SchedulerEngine(threading.Thread):
         self.last_run_time = {
             "sell_monitor": None,
             "intraday_market_sync": None,
+            "auto_buy_executor": None,
         }
         self._last_cfg_minute = ""
         self._cached_intraday_cfg = {}
@@ -398,6 +401,18 @@ class SchedulerEngine(threading.Thread):
                             daemon=True
                         ).start()
 
+                # 4.4 Auto-Buy Queue Executor: รันทุก 2 นาทีหลังตลาดเปิด 10:02 น. (เฉพาะเมื่อเปิด auto_buy_controls.enabled)
+                if cur_time >= dtime(10, 2, 0) and (cur_minute % 2 == 0):
+                    ab_enabled = bool(load_bot_config().get("auto_buy_controls", {}).get("enabled", False))
+                    if ab_enabled and self.last_run_minute["auto_buy_executor"] != current_minute_str:
+                        self.last_run_minute["auto_buy_executor"] = current_minute_str
+                        self.last_run_time["auto_buy_executor"] = now
+                        threading.Thread(
+                            target=run_job_subprocess,
+                            args=("auto_buy_executor", JOB_SCRIPTS["auto_buy_executor"]),
+                            daemon=True
+                        ).start()
+
             # -------------------------------------------------------------
             # 5. 16:46 น. -> Sync Orders รอบปิดตลาด (ตรวจ Order Expired)
             # -------------------------------------------------------------
@@ -479,8 +494,9 @@ def print_status():
     print("📋 กำหนดการทำงานประจำวัน:")
     print("  [0] 24 ชั่วโมง        : bot/telegram_app.py (Supervisor เฝ้าระวังอัตโนมัติ)")
     print("  [1] 09:00 น.          : jobs/run_port_scanner.py (ตรวจชาร์ตหุ้นในพอร์ต)")
-    print("  [2] 09:15 น.          : jobs/run_buy_scanner.py (สแกนหาจังหวะซื้อ)")
-    print("  [3] 10:00-12:30 น.    : jobs/sync_order_status.py (ทุก 5 นาที)")
+    print("  [2] 09:15 น.          : jobs/run_buy_scanner.py (สแกนหาจังหวะซื้อ + เข้าคิว Auto-Buy)")
+    print("  [3] 10:02-16:30 น.    : jobs/run_auto_buy_executor.py (ทุก 2 นาที เมื่อเปิด Auto-Buy)")
+    print("  [4] 10:00-12:30 น.    : jobs/sync_order_status.py (ทุก 5 นาที)")
     print("                          jobs/run_sell_monitor.py (ทุก 10 นาที)")
     print("  [4] 14:30-16:30 น.    : jobs/sync_order_status.py (ทุก 5 นาที)")
     print("                          jobs/run_sell_monitor.py (ทุก 10 นาที)")

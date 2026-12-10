@@ -432,6 +432,33 @@ async def sync_live_orders(bot=None) -> int:
                                     parse_mode="HTML"
                                 )
 
+            # ยกเลิกคำสั่ง BUY ที่ยังค้าง QUEUING หลังปิดตลาดเช้า (12:35-14:25) หากเปิด cancel_unfilled_after_morning
+            from core.config_manager import get_auto_buy_controls
+            from datetime import datetime as _dt, time as _dtime
+            ab_cfg = get_auto_buy_controls()
+            now_t = _dt.now().time()
+            if ab_cfg.get("cancel_unfilled_after_morning", False) and _dtime(12, 35) <= now_t <= _dtime(14, 25):
+                cur.execute("""
+                    SELECT order_id, symbol, broker_order_no
+                    FROM public.bot_orders
+                    WHERE side = 'BUY'
+                      AND status = 'QUEUING'
+                      AND created_at::date = CURRENT_DATE
+                      AND broker_order_no IS NOT NULL
+                      AND broker_order_no NOT LIKE 'SIM_%';
+                """)
+                stale_buys = cur.fetchall()
+                if stale_buys:
+                    from execution.order_manager import cancel_order_by_id
+                    for sb in stale_buys:
+                        c_res = cancel_order_by_id(sb["order_id"])
+                        if c_res.get("success") and bot:
+                            await bot.send_message(
+                                chat_id=CHAT_ID,
+                                text=f"🧹 <b>[AUTO-CANCEL UNFILLED]</b> ยกเลิกคำสั่งซื้อค้างเช้า <b>{sb['symbol']}</b> (#{sb['broker_order_no']}) เพื่อคืนวงเงินแล้ว",
+                                parse_mode="HTML"
+                            )
+
             # รัน Reconcile Position เสมอ (ทั้งกรณีมีและไม่มี active_orders)
             reconcile_stats = await reconcile_orphaned_positions(cur, bot=bot)
             conn.commit()

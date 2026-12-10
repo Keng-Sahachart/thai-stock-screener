@@ -82,7 +82,7 @@ def check_daily_budget_limits(conn, symbol: str, volume: int, target_price: floa
 
     return True, ""
 
-def place_buy_order(signal_id: int, symbol: str, volume: int, target_price: float, stop_loss_plan: float, atr14: float = None, buy_ticks: int = None, is_fixed_price: bool = None) -> dict:
+def place_buy_order(signal_id: int, symbol: str, volume: int, target_price: float, stop_loss_plan: float, atr14: float = None, buy_ticks: int = None, is_fixed_price: bool = None, max_slippage_pct: float = None) -> dict:
     """ตรวจสอบการตั้งค่าและเลือกช่องทางการยิงคำสั่งซื้อ พร้อมตรวจเพดานงบประมาณรายวัน"""
     config = load_config()
     is_dry_run = config.get("trading_mode", {}).get("dry_run", True)
@@ -140,7 +140,7 @@ def place_buy_order(signal_id: int, symbol: str, volume: int, target_price: floa
         res = execute_dry_run_buy(signal_id, symbol, volume, target_price, stop_loss_plan, atr14, buy_ticks, is_fixed_price)
     else:
         print(f"[ORDER MGR] Processing BUY order for {symbol} in LIVE mode (Real Trade)")
-        res = execute_real_buy(signal_id, symbol, volume, target_price, stop_loss_plan, atr14, buy_ticks, is_fixed_price)
+        res = execute_real_buy(signal_id, symbol, volume, target_price, stop_loss_plan, atr14, buy_ticks, is_fixed_price, max_slippage_pct=max_slippage_pct)
 
     # 4. บันทึกผลลัพธ์ลง Audit Log
     actual_buy_price = res.get("buy_price", target_price) if res.get("buy_price") else target_price

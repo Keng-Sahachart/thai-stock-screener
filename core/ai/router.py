@@ -106,6 +106,53 @@ def get_ai_quota_status() -> dict:
         "message": "Provider ปัจจุบันไม่มีฟังก์ชันตรวจสอบโควตา"
     }
 
+def save_ai_evaluations_to_db(conn, result: dict) -> int:
+    """บันทึกผลวิเคราะห์จาก AI ลงตาราง public.bot_ai_evaluations เพื่อใช้วัดผลย้อนหลัง"""
+    if not conn or not result or not result.get("evaluations"):
+        return 0
+    market_date = result.get("market_date")
+    provider_used = str(result.get("provider_used") or "unknown")[:100]
+    top_pick = str(result.get("top_pick") or "NONE").upper()
+    saved = 0
+    try:
+        with conn.cursor() as cur:
+            for ev in result.get("evaluations", []):
+                sym = str(ev.get("symbol") or "").upper()[:20]
+                if not sym:
+                    continue
+                dec = str(ev.get("decision") or "PASS").upper()[:20]
+                score = int(ev.get("confidence_score") or 0)
+                is_top = (sym == top_pick)
+                mom_v = str((ev.get("momentum_trap_check") or {}).get("verdict") or "")[:50]
+                vi_g = str((ev.get("vi_quality_check") or {}).get("grade") or "")[:20]
+                rr_v = str((ev.get("swing_risk_reward") or {}).get("verdict") or "")[:50]
+                verdict_txt = str(ev.get("verdict") or "")
+                cur.execute("""
+                    INSERT INTO public.bot_ai_evaluations (
+                        trade_date, symbol, provider_used, decision, confidence_score,
+                        is_top_pick, momentum_verdict, vi_grade, risk_reward_verdict,
+                        verdict_text, raw_json
+                    ) VALUES (
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s::jsonb
+                    );
+                """, (
+                    market_date, sym, provider_used, dec, score,
+                    is_top, mom_v, vi_g, rr_v,
+                    verdict_txt, json.dumps(ev, ensure_ascii=False)
+                ))
+                saved += 1
+        conn.commit()
+    except Exception as e:
+        print(f"[AI Router WARN] บันทึก bot_ai_evaluations ไม่สำเร็จ: {e}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    return saved
+
+
 def evaluate_candidates(symbols: list = None, target_date: str = None, conn = None) -> dict:
     """
     ฟังก์ชันหลักในการประเมินหุ้น:
@@ -195,9 +242,19 @@ def evaluate_candidates(symbols: list = None, target_date: str = None, conn = No
         if not result.get("provider_used"):
             result["provider_used"] = provider.name
 
+        # ตรวจสอบความถูกต้องของผลลัพธ์ (ป้องกัน Hallucination)
+        cand_symbols = [c["symbol"] for c in payload.get("candidates", [])]
+        if result and result.get("evaluations"):
+            result = provider.validate_evaluation_result(result, allowed_symbols=cand_symbols)
+
         # บรรจุข้อมูล Meta เสริม
         result["market_date"] = payload.get("market_date")
-        result["candidates_analyzed"] = [c["symbol"] for c in payload.get("candidates", [])]
+        result["candidates_analyzed"] = cand_symbols
+
+        # บันทึกผลวิเคราะห์ลง DB (bot_ai_evaluations)
+        if result and result.get("evaluations"):
+            save_ai_evaluations_to_db(conn, result)
+
         return result
 
     finally:

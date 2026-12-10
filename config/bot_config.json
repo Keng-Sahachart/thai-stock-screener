@@ -10,6 +10,23 @@
         "enable_auto_technical_sell": true,
         "description": "สวิตช์ควบคุม: ถ้า false ระบบจะแค่แจ้งเตือนเข้า Telegram แต่ไม่ส่งคำสั่งขาย"
     },
+    "auto_buy_controls": {
+        "enabled": false,
+        "delay_minutes": 15,
+        "max_picks_per_day": 2,
+        "source_mode": "ai_only",
+        "min_confidence_score": 80,
+        "require_genuine_markup": true,
+        "allowed_vi_grades": [
+            "GRADE_A",
+            "GRADE_B"
+        ],
+        "max_slippage_pct": 2.5,
+        "max_open_positions": 8,
+        "max_portfolio_heat_pct": 6.0,
+        "cancel_unfilled_after_morning": false,
+        "description": "สวิตช์และเกณฑ์ควบคุมระบบซื้ออัตโนมัติ (2-Phase Queue -> Market-Open Executor พร้อม Delay ให้ตรวจสอบก่อนซื้อ)"
+    },
     "ai_evaluation": {
         "enabled": true,
         "active_provider": "agy_pi5",

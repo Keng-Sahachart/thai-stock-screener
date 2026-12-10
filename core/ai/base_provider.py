@@ -37,6 +37,7 @@ class BaseAIProvider(ABC):
   - แผน Stop Loss (4.0% - 5.5%) และความคุ้มค่าเทียบกับแนวต้านถัดไป
 
 [เกณฑ์การตัดสินใจ]:
+- พิจารณา `portfolio_context` ด้วย: หลีกเลี่ยงหุ้นที่ซ้ำกับ `owned_symbols` และคำนึงถึง `line_available_thb` / `spent_today_thb`
 - ให้คะแนน Confidence Score (0 ถึง 100) ทุกตัว
 - ตัวที่ผ่านเกณฑ์ซื้อ (Decision = BUY) ต้องมี Confidence Score >= 80
 - จัดอันดับ และเลือก 'Top Pick' เพียง 1 ตัวที่ดีที่สุด (หากไม่มีตัวใดผ่านเกณฑ์ ให้ระบุ "NONE")
@@ -95,6 +96,54 @@ class BaseAIProvider(ABC):
                 except Exception:
                     pass
             raise
+
+    @staticmethod
+    def validate_evaluation_result(result: dict, allowed_symbols: list) -> dict:
+        """ตรวจสอบและทำความสะอาดผลลัพธ์ JSON จาก AI ป้องกัน Hallucination และคะแนนเกินขอบเขต"""
+        if not isinstance(result, dict):
+            return {"top_pick": "NONE", "evaluations": []}
+
+        allowed_set = {str(s).strip().upper() for s in (allowed_symbols or []) if str(s).strip()}
+        raw_evals = result.get("evaluations") or []
+        cleaned_evals = []
+        seen = set()
+
+        for ev in raw_evals:
+            if not isinstance(ev, dict):
+                continue
+            sym = str(ev.get("symbol") or "").strip().upper()
+            if not sym or (allowed_set and sym not in allowed_set) or sym in seen:
+                continue
+            seen.add(sym)
+
+            try:
+                score = int(round(float(ev.get("confidence_score", 0))))
+            except (TypeError, ValueError):
+                score = 0
+            score = max(0, min(100, score))
+
+            dec = str(ev.get("decision") or "PASS").strip().upper()
+            if dec not in ("BUY", "PASS"):
+                dec = "PASS"
+
+            ev_clean = dict(ev)
+            ev_clean["symbol"] = sym
+            ev_clean["confidence_score"] = score
+            ev_clean["decision"] = dec
+            cleaned_evals.append(ev_clean)
+
+        result["evaluations"] = cleaned_evals
+
+        top_pick = str(result.get("top_pick") or "NONE").strip().upper()
+        if top_pick != "NONE" and (allowed_set and top_pick not in allowed_set):
+            buy_cands = [e for e in cleaned_evals if e["decision"] == "BUY"]
+            if buy_cands:
+                buy_cands.sort(key=lambda x: x["confidence_score"], reverse=True)
+                top_pick = buy_cands[0]["symbol"]
+            else:
+                top_pick = "NONE"
+        result["top_pick"] = top_pick or "NONE"
+        return result
 
     @abstractmethod
     def evaluate(self, payload: dict) -> dict:

@@ -32,7 +32,12 @@ from bot.chart_generator import generate_stock_chart
 from core.job_notifier import notify_job_start, notify_job_finish
 from core.ai.router import evaluate_candidates, load_config
 from core.ai.formatter import format_ai_evaluation_html, parse_detail_level
-from execution.order_manager import place_buy_order
+from core.config_manager import get_auto_buy_controls
+from jobs.run_auto_buy_executor import (
+    select_auto_buy_candidates,
+    enqueue_auto_buy_candidates,
+    run_auto_buy_executor,
+)
 
 load_dotenv()
 
@@ -112,8 +117,10 @@ async def scan_and_notify(
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             if target_symbols:
                 cur.execute("""
-                    SELECT s.*, a.line_available 
+                    SELECT s.*, i.atr14, a.line_available 
                     FROM public.bot_trade_signals s
+                    LEFT JOIN public.mv_stock_indicators i
+                        ON s.symbol = i.symbol AND s.trade_date = i.trade_date
                     CROSS JOIN (
                         SELECT line_available FROM public.account_info_history 
                         WHERE is_disabled = FALSE ORDER BY import_date DESC LIMIT 1
@@ -125,8 +132,10 @@ async def scan_and_notify(
                 """, (target_symbols,))
             else:
                 cur.execute("""
-                    SELECT s.*, a.line_available 
+                    SELECT s.*, i.atr14, a.line_available 
                     FROM public.bot_trade_signals s
+                    LEFT JOIN public.mv_stock_indicators i
+                        ON s.symbol = i.symbol AND s.trade_date = i.trade_date
                     CROSS JOIN (
                         SELECT line_available FROM public.account_info_history 
                         WHERE is_disabled = FALSE ORDER BY import_date DESC LIMIT 1
@@ -227,10 +236,37 @@ async def scan_and_notify(
 
             config = load_config()
             ai_cfg = config.get("ai_evaluation", {})
+            ab_cfg = get_auto_buy_controls()
             ai_lookup = {}
 
             # =================================================================
-            # 🤖 AI ROUTER EVALUATION LAYER (เฉพาะเมื่อ run_ai=True)
+            # 📊 1. เสนอซื้อด้วย LOGIC (ส่งเข้า Telegram เสมอ)
+            # =================================================================
+            logic_lines = [
+                f"📊 <b>[เสนอซื้อด้วย LOGIC] พบสัญญาณเทคนิคอล {len(signals)} ตัว</b>",
+                f"<i>(วันที่สัญญาณ: {signals[0]['trade_date']} | ยอดเงินคงเหลือ: {float(signals[0].get('line_available') or 0):,.2f} บ.)</i>",
+                ""
+            ]
+            for idx, s in enumerate(signals[:15], 1):
+                s_price = float(s["trigger_price"])
+                s_sl = float(s["stop_loss_plan"])
+                s_sh = int(s["recommended_shares"])
+                s_cost = s_price * s_sh * 1.0025
+                s_reason = html.escape(str(s.get("reason") or s.get("signal_source") or ""))[:70]
+                logic_lines.append(
+                    f"{idx}. <b>{s['symbol']}</b> @ <code>{s_price:.2f}</code> "
+                    f"(SL <code>{s_sl:.2f}</code> | {s_sh:,} หุ้น ~{s_cost:,.0f} บ.)\n"
+                    f"   └ <i>{s_reason}</i>"
+                )
+            if len(signals) > 15:
+                logic_lines.append(f"\n<i>...และอีก {len(signals) - 15} ตัว (แสดงการ์ดด้านล่าง)</i>")
+
+            from core.ai.formatter import split_telegram_html
+            for lchunk in split_telegram_html("\n".join(logic_lines), max_length=3800):
+                await bot.send_message(chat_id=target_chat, text=lchunk, parse_mode="HTML")
+
+            # =================================================================
+            # 🤖 2. AI ROUTER EVALUATION LAYER (เสนอซื้อด้วย AI)
             # =================================================================
             if run_ai and ai_cfg.get("enabled", True):
                 chosen_level = parse_detail_level(detail_level or ai_cfg.get("default_detail_level", 1))
@@ -249,44 +285,69 @@ async def scan_and_notify(
 
                     # ส่งการ์ดสรุปผล AI Scorecard เข้า Telegram (แบ่งท่อนหากเกิน 4,000 อักษร)
                     scorecard_html = format_ai_evaluation_html(ai_result, detail_level=chosen_level)
-                    from core.ai.formatter import split_telegram_html
                     chunks = split_telegram_html(scorecard_html, max_length=3800)
                     for chunk in chunks:
                         await bot.send_message(chat_id=target_chat, text=chunk, parse_mode="HTML")
-
-                    # ตรวจสอบสวิตช์ Auto-buy เมื่อมี Top Pick ผ่านเกณฑ์
-                    if ai_cfg.get("auto_buy_on_top_pick", False):
-                        top_pick = ai_result.get("top_pick", "NONE")
-                        top_ev = ai_lookup.get(top_pick, {})
-                        min_score = ai_cfg.get("min_confidence_score", 80)
-
-                        if top_pick != "NONE" and top_ev.get("decision") == "BUY" and top_ev.get("confidence_score", 0) >= min_score:
-                            top_sig = next((s for s in signals if s["symbol"] == top_pick), None)
-                            if top_sig:
-                                print(f"🚀 [AUTO BUY TRIGGERED] ยิงคำสั่งซื้อ {top_pick} อัตโนมัติ (คะแนน: {top_ev.get('confidence_score')})...")
-                                order_res = place_buy_order(
-                                    signal_id=top_sig["id"],
-                                    symbol=top_pick,
-                                    volume=top_sig["recommended_shares"],
-                                    target_price=float(top_sig["trigger_price"]),
-                                    stop_loss_plan=float(top_sig["stop_loss_plan"])
-                                )
-                                if order_res.get("status") == "SUCCESS":
-                                    auto_msg = (
-                                        f"🤖 <b>[AI AUTO BUY EXECUTED]</b>\n"
-                                        f"• สั่งซื้อ: <b>{top_pick}</b> สำเร็จอัตโนมัติ!\n"
-                                        f"• คะแนนความมั่นใจ: <code>{top_ev.get('confidence_score')}/100</code>\n"
-                                        f"• จำนวน: <code>{top_sig['recommended_shares']:,}</code> หุ้น @ <code>{float(top_sig['trigger_price']):.2f}</code> THB\n"
-                                        f"• เหตุผล: <i>{top_ev.get('verdict', '')}</i>"
-                                    )
-                                    await bot.send_message(chat_id=target_chat, text=auto_msg, parse_mode="HTML")
                 elif ai_result and ai_result.get("error"):
                     err_raw = str(ai_result.get("error", ""))
                     print(f"⚠️ [Buy Scanner] AI Evaluation Error: {err_raw}")
                     if len(err_raw) > 1500:
                         err_raw = err_raw[:1500] + "... (truncated)"
-                    err_html = f"⚠️ <b>AI Evaluation Warning:</b>\nไม่สามารถประมวลผล AI ได้ในรอบนี้ (<code>{err_raw}</code>)\nระบบจะส่งการ์ดสัญญาณเทคนิคอลให้ตามปกติ"
+                    err_html = f"⚠️ <b>AI Evaluation Warning:</b>\nไม่สามารถประมวลผล AI ได้ในรอบนี้ (<code>{html.escape(err_raw)}</code>)\nระบบจะส่งการ์ดสัญญาณเทคนิคอลให้ตามปกติ"
                     await bot.send_message(chat_id=target_chat, text=err_html, parse_mode="HTML")
+
+            # =================================================================
+            # ⏳ 3. AUTO-BUY QUEUE (2-Phase: Pre-Market Queue + Delay Check)
+            # =================================================================
+            queued_symbols = set()
+            if ab_cfg.get("enabled", False) and not target_symbols:
+                selected_ab = select_auto_buy_candidates(signals, ai_lookup, ab_cfg)
+                if selected_ab:
+                    delay_min = int(ab_cfg.get("delay_minutes", 15))
+                    inserted_q = enqueue_auto_buy_candidates(conn, selected_ab, delay_minutes=delay_min)
+                    if inserted_q:
+                        ab_lines = [
+                            f"⏳ <b>[AUTO-BUY QUEUE] เตรียมสั่งซื้ออัตโนมัติ {len(inserted_q)} ตัว</b>",
+                            f"• โหมด: <code>{ab_cfg.get('source_mode')}</code> | Delay: <code>{delay_min} นาที</code> | Max: <code>{ab_cfg.get('max_picks_per_day')} ตัว/วัน</code>",
+                            ""
+                        ]
+                        ab_keyboard = []
+                        for qi in inserted_q:
+                            queued_symbols.add(qi["symbol"])
+                            exec_t = qi["execute_after"].strftime("%H:%M น.") if qi.get("execute_after") else "-"
+                            sc_txt = f"AI {qi['confidence_score']}/100 ({qi.get('vi_grade') or '-'})" if qi.get("confidence_score") is not None else "Logic Priority"
+                            ab_lines.append(
+                                f"• <b>{qi['symbol']}</b>: <code>{qi['recommended_shares']:,}</code> หุ้น @ <code>{float(qi['trigger_price']):.2f}</code> "
+                                f"| {sc_txt}\n"
+                                f"  ⏰ จะส่งคำสั่งหลังเวลา: <code>{exec_t}</code>"
+                            )
+                            ab_keyboard.append([
+                                InlineKeyboardButton(f"❌ ยกเลิก {qi['symbol']}", callback_data=f"cancel_abq:{qi['queue_id']}"),
+                                InlineKeyboardButton(f"⚡ ซื้อ {qi['symbol']} เลย", callback_data=f"exec_abq:{qi['queue_id']}"),
+                            ])
+                        ab_keyboard.append([
+                            InlineKeyboardButton("🛑 ยกเลิกคิวทั้งหมดวันนี้", callback_data="cancel_abq_all")
+                        ])
+                        ab_lines.append("\n<i>(หากไม่กดยกเลิก ระบบจะยิงคำสั่งซื้ออัตโนมัติเมื่อถึงเวลาและตลาดเปิดทำการ)</i>")
+                        await bot.send_message(
+                            chat_id=target_chat,
+                            text="\n".join(ab_lines),
+                            parse_mode="HTML",
+                            reply_markup=InlineKeyboardMarkup(ab_keyboard)
+                        )
+
+                        # หากตั้ง Delay = 0 และอยู่ในโหมด dry_run หรือตลาดเปิดอยู่ ให้ยิงทันที
+                        if delay_min == 0:
+                            from risk_manager import is_market_trading_time
+                            is_dry = config.get("trading_mode", {}).get("dry_run", True)
+                            if is_dry or is_market_trading_time()[0]:
+                                await run_auto_buy_executor(force_ignore_delay=False)
+                else:
+                    await bot.send_message(
+                        chat_id=target_chat,
+                        text="ℹ️ <b>[AUTO-BUY QUEUE]</b> ไม่มีหุ้นผ่านเกณฑ์ Auto-Buy ในรอบนี้ (ไม่ส่งคำสั่งซื้ออัตโนมัติ)",
+                        parse_mode="HTML"
+                    )
 
             # =================================================================
             # 📊 INDIVIDUAL CANDIDATE CARDS (พร้อมกราฟ)
@@ -348,6 +409,10 @@ async def scan_and_notify(
                         f"• <i>{ai_verdict}</i>\n"
                     )
 
+                queued_note = ""
+                if sym in queued_symbols:
+                    queued_note = "\n⏳ <b>[อยู่ในคิว Auto-Buy วันนี้แล้ว]</b>\n"
+
                 caption = (
                     f"🚨 <b>ตรวจพบสัญญาณซื้อ: {sym}</b>\n"
                     f"• ราคาปิด: <code>{p:.2f}</code> THB | SL Plan: <code>{float(sig['stop_loss_plan']):.2f}</code> THB\n"
@@ -357,6 +422,7 @@ async def scan_and_notify(
                     f"• สัญญาณเทคนิค: {html.escape(str(sig['reason'] or ''))}"
                     f"{ai_snippet}"
                     f"{owned_note}"
+                    f"{queued_note}"
                     f"{pending_note}\n\n"
                     + ("<i>กดปุ่ม ➖ / ➕ เพื่อปรับจำนวนหุ้นก่อนกด Approve</i>" if not pending_order else "<i>หุ้นนี้มีคำสั่งซื้อในระบบแล้ว</i>")
                 )

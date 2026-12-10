@@ -123,6 +123,63 @@ def build_trade_keyboard(signal_id: int, current_shares: int, price: float, pend
     return b_kbd(signal_id, current_shares, price, pending_order=pending_order, symbol=symbol)
 
 
+def build_auto_buy_text(ctrl: dict, queued_items: list = None) -> str:
+    """สร้างข้อความแสดงสถานะระบบ Auto-Buy Controls และคิวรอซื้อวันนี้"""
+    enabled = ctrl.get("enabled", False)
+    status_str = "🟢 เปิดใช้งาน (ON)" if enabled else "🔴 ปิดใช้งาน (OFF)"
+    delay_min = ctrl.get("delay_minutes", 15)
+    max_picks = ctrl.get("max_picks_per_day", 2)
+    source_mode = ctrl.get("source_mode", "ai_only")
+    min_score = ctrl.get("min_confidence_score", 80)
+    max_slip = ctrl.get("max_slippage_pct", 2.5)
+
+    lines = [
+        "🤖 <b>ตั้งค่าระบบซื้ออัตโนมัติ (Auto-Buy Controls)</b>",
+        f"• สถานะหลัก: <b>{status_str}</b>",
+        f"• แหล่งคัดกรอง (Source): <code>{source_mode}</code>",
+        f"• เวลา Delay ตรวจสอบ: <code>{delay_min} นาที</code>",
+        f"• จำนวนสูงสุดต่อวัน: <code>{max_picks} ตัว/วัน</code>",
+        f"• คะแนน AI ขั้นต่ำ: <code>{min_score}/100</code> | Max Slippage: <code>{max_slip}%</code>",
+        ""
+    ]
+
+    if queued_items:
+        lines.append(f"⏳ <b>คิวรอซื้อวันนี้ ({len(queued_items)} รายการ):</b>")
+        for qi in queued_items:
+            exec_t = qi["execute_after"].strftime("%H:%M น.") if qi.get("execute_after") else "-"
+            lines.append(
+                f"• <b>{qi['symbol']}</b>: <code>{qi['recommended_shares']:,}</code> หุ้น @ "
+                f"<code>{float(qi['trigger_price']):.2f}</code> (ส่งหลัง <code>{exec_t}</code>)"
+            )
+    else:
+        lines.append("ℹ️ <i>ไม่มีรายการในคิวรอซื้อ (QUEUED) สำหรับวันนี้</i>")
+
+    lines.extend([
+        "",
+        "👉 <b>คำสั่งด่วน:</b>",
+        "• <code>/auto_buy on</code> / <code>off</code> (เปิด-ปิด)",
+        "• <code>/auto_buy delay 15</code> (ปรับเวลา Delay นาที)",
+        "• <code>/auto_buy max 2</code> (ปรับจำนวนหุ้นสูงสุด/วัน)",
+        "• <code>/auto_buy source ai_only|logic_only|ai_with_logic_fallback</code>",
+    ])
+    return "\n".join(lines)
+
+
+def build_auto_buy_keyboard(ctrl: dict, queued_items: list = None) -> InlineKeyboardMarkup:
+    """สร้างปุ่ม Inline Keyboard สำหรับจัดการ Auto-Buy"""
+    enabled = ctrl.get("enabled", False)
+    toggle_label = "🔴 ปิดระบบ Auto-Buy (OFF)" if enabled else "🟢 เปิดระบบ Auto-Buy (ON)"
+    keyboard = [[InlineKeyboardButton(toggle_label, callback_data="ab_toggle")]]
+    if queued_items:
+        for qi in queued_items:
+            keyboard.append([
+                InlineKeyboardButton(f"❌ ยกเลิก {qi['symbol']}", callback_data=f"cancel_abq:{qi['queue_id']}"),
+                InlineKeyboardButton(f"⚡ ซื้อ {qi['symbol']} เลย", callback_data=f"exec_abq:{qi['queue_id']}"),
+            ])
+        keyboard.append([InlineKeyboardButton("🛑 ยกเลิกคิวทั้งหมดวันนี้", callback_data="cancel_abq_all")])
+    return InlineKeyboardMarkup(keyboard)
+
+
 def build_auto_sell_text(ctrl: dict) -> str:
     """สร้างข้อความแสดงสถานะระบบ Auto-Sell Controls"""
     cut_on = ctrl.get("enable_auto_cut_loss", False)
@@ -321,6 +378,121 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
     if action in ("ai_charts", "ai_view_scan"):
         mode = data[1] if len(data) > 1 and action == "ai_charts" else "all"
         await show_ai_candidate_charts(update, context, mode=mode)
+        return
+
+    if action == "ab_toggle":
+        from core.config_manager import toggle_auto_buy_enabled, get_auto_buy_controls
+        ok, new_state = toggle_auto_buy_enabled()
+        ctrl = get_auto_buy_controls()
+        conn = get_db_connection()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT * FROM public.bot_auto_buy_queue
+                    WHERE trade_date = CURRENT_DATE AND status = 'QUEUED'
+                    ORDER BY queue_id ASC;
+                """)
+                queued_items = cur.fetchall()
+        finally:
+            conn.close()
+
+        alert_txt = "🟢 เปิดระบบ Auto-Buy แล้ว" if new_state else "🔴 ปิดระบบ Auto-Buy แล้ว (Kill Switch)"
+        await query.answer(alert_txt)
+        try:
+            await query.edit_message_text(
+                build_auto_buy_text(ctrl, queued_items),
+                parse_mode="HTML",
+                reply_markup=build_auto_buy_keyboard(ctrl, queued_items)
+            )
+        except Exception as e:
+            if "Message is not modified" not in str(e):
+                print(f"[AB_TOGGLE ERR] {e}")
+        return
+
+    if action == "cancel_abq":
+        queue_id = int(data[1])
+        conn = get_db_connection()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    UPDATE public.bot_auto_buy_queue
+                    SET status = 'CANCELLED', error_message = 'Cancelled by user via Telegram'
+                    WHERE queue_id = %s AND status = 'QUEUED'
+                    RETURNING symbol;
+                """, (queue_id,))
+                row = cur.fetchone()
+                conn.commit()
+        finally:
+            conn.close()
+
+        if row:
+            sym = row["symbol"]
+            log_event("AUTO_BUY_CANCELLED", f"ผู้ใช้ยกเลิกคิว Auto-Buy {sym} (#{queue_id})", symbol=sym, level="INFO")
+            await query.answer(f"❌ ยกเลิกคิว {sym} แล้ว", show_alert=True)
+            try:
+                await query.message.reply_text(f"❌ <b>ยกเลิกคิว Auto-Buy หุ้น {sym} เรียบร้อยแล้ว</b>", parse_mode="HTML")
+            except Exception:
+                pass
+        else:
+            await query.answer("⚠️ คิวนี้ถูกดำเนินการหรือยกเลิกไปแล้ว", show_alert=True)
+        return
+
+    if action == "cancel_abq_all":
+        conn = get_db_connection()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    UPDATE public.bot_auto_buy_queue
+                    SET status = 'CANCELLED', error_message = 'Cancelled all by user via Telegram'
+                    WHERE trade_date = CURRENT_DATE AND status = 'QUEUED'
+                    RETURNING symbol;
+                """)
+                rows = cur.fetchall()
+                conn.commit()
+        finally:
+            conn.close()
+
+        syms = [r["symbol"] for r in rows]
+        if syms:
+            log_event("AUTO_BUY_CANCELLED_ALL", f"ผู้ใช้ยกเลิกคิว Auto-Buy ทั้งหมดวันนี้: {', '.join(syms)}", level="INFO")
+            await query.answer(f"🛑 ยกเลิกคิวทั้งหมด {len(syms)} ตัวแล้ว", show_alert=True)
+            try:
+                await query.edit_message_text(
+                    f"🛑 <b>ยกเลิกคิว Auto-Buy ทั้งหมดวันนี้แล้ว ({len(syms)} ตัว):</b>\n<code>{', '.join(syms)}</code>",
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
+        else:
+            await query.answer("ℹ️ ไม่มีคิวที่รออยู่สำหรับวันนี้", show_alert=True)
+        return
+
+    if action == "exec_abq":
+        queue_id = int(data[1])
+        await query.answer("⚡ กำลังส่งคำสั่งซื้อทันที...")
+        from jobs.run_auto_buy_executor import execute_single_queue_item
+        conn = get_db_connection()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT * FROM public.bot_auto_buy_queue WHERE queue_id = %s;", (queue_id,))
+                q_item = cur.fetchone()
+            if not q_item or q_item["status"] != "QUEUED":
+                await query.message.reply_text("⚠️ คิวนี้ไม่อยู่ในสถานะ QUEUED แล้ว")
+                return
+            res = await execute_single_queue_item(
+                conn,
+                dict(q_item),
+                bot=context.bot,
+                chat_id=str(query.message.chat_id),
+                ignore_delay=True
+            )
+            if not res.get("success"):
+                await query.message.reply_text(
+                    f"⚠️ <b>ไม่สามารถซื้อ {q_item['symbol']} ได้:</b> {html.escape(str(res.get('error', '')))}",
+                    parse_mode="HTML"
+                )
+        finally:
+            conn.close()
         return
 
     if action == "toggle_auto_sell":
@@ -817,6 +989,12 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                 if exec_result.get("success"):
                     # อัปเดตสัญญาณเป็น APPROVED เฉพาะเมื่อส่งคำสั่งสำเร็จจริง
                     cur.execute("UPDATE public.bot_trade_signals SET status = 'APPROVED', recommended_shares = %s WHERE id = %s;", (final_shares, signal_id))
+                    # ยกเลิกคิว Auto-Buy ของหุ้นตัวเดียวกันในวันนี้ เพื่อป้องกันการซื้อซ้ำเมื่อครบเวลา Delay
+                    cur.execute("""
+                        UPDATE public.bot_auto_buy_queue
+                        SET status = 'CANCELLED', error_message = 'Manual approved by user'
+                        WHERE symbol = %s AND trade_date = CURRENT_DATE AND status = 'QUEUED';
+                    """, (sym,))
                     conn.commit()
                     
                     mode_label = "DRY_RUN (จำลอง)" if "SIM_" in exec_result.get("broker_order_no", "") else "LIVE (ส่งจริง)"
