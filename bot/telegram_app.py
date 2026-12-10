@@ -2335,8 +2335,20 @@ async def post_init(application):
             print(f"[STARTUP NOTIFY ERROR] {e}")
 
 def main():
-    req = HTTPXRequest(connect_timeout=20.0, read_timeout=60.0, write_timeout=20.0)
-    app = ApplicationBuilder().token(TOKEN).request(req).post_init(post_init).build()
+    import httpx
+    req = HTTPXRequest(
+        connect_timeout=20.0,
+        read_timeout=60.0,
+        write_timeout=20.0,
+        httpx_kwargs={"transport": httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=3)},
+    )
+    upd_req = HTTPXRequest(
+        connect_timeout=20.0,
+        read_timeout=60.0,
+        write_timeout=20.0,
+        httpx_kwargs={"transport": httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=3)},
+    )
+    app = ApplicationBuilder().token(TOKEN).request(req).get_updates_request(upd_req).post_init(post_init).build()
         # --- 1. ข้อมูลระบบและช่วยเหลือ (System & Help) ---
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
