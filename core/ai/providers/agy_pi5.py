@@ -36,9 +36,45 @@ class AgyPi5Provider(BaseAIProvider):
         self.plink_path = self.config.get("plink_path", "C:\\Program Files\\PuTTY\\plink.exe")
         self.agy_binary = self.config.get("agy_binary", "/home/keng/.local/bin/agy")
         self.timeout_sec = self.config.get("timeout_sec", 60)
+        self.max_retries = max(0, int(self.config.get("max_retries", 2)))
+
+    @staticmethod
+    def _is_transient_error(err_text: str) -> bool:
+        """ตรวจสอบว่าเป็น Error ชั่วคราว (Stream สะดุด / Timeout) ที่ควร Retry หรือไม่"""
+        if not err_text:
+            return False
+        low = err_text.lower()
+        if any(q in low for q in ("quota", "429", "resource_exhausted", "โควตา")):
+            return False
+        return any(k in low for k in (
+            "stream lost",
+            "stalled",
+            "interrupted",
+            "timed out",
+            "timeout",
+            "no response",
+            "connection",
+        ))
 
     def evaluate(self, payload: dict) -> dict:
         prompt = self.build_prompt(payload)
+        last_res = {"error": "No response received from AI", "top_pick": "NONE", "evaluations": []}
+
+        for attempt in range(self.max_retries + 1):
+            if attempt > 0:
+                print(f"🔄 [AgyPi5Provider RETRY {attempt}/{self.max_retries}] ลองเรียก agy ใหม่อีกครั้ง...")
+                time.sleep(3)
+            res = self._evaluate_once(prompt)
+            last_res = res
+            err_msg = str(res.get("error") or "")
+            if not err_msg and res.get("evaluations"):
+                return res
+            if not self._is_transient_error(err_msg):
+                return res
+
+        return last_res
+
+    def _evaluate_once(self, prompt: str) -> dict:
 
         # สร้างไฟล์ Prompt ชั่วคราวเพื่อส่งผ่าน Stdin ป้องกัน Escape Character บิดเบือน
         temp_fd, temp_path = tempfile.mkstemp(suffix=".txt", prefix="agy_prompt_")

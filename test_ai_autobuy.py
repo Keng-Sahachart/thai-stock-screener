@@ -27,6 +27,7 @@ from core.config_manager import (
     set_auto_buy_source_mode,
 )
 from core.ai.base_provider import BaseAIProvider
+from core.ai.providers.agy_pi5 import AgyPi5Provider
 from jobs.run_auto_buy_executor import (
     BKK_TZ,
     compute_execute_after,
@@ -185,6 +186,36 @@ def test_db_queue_lifecycle():
     print("[PASS] test_db_queue_lifecycle")
 
 
+def test_agy_pi5_retry():
+    prov = AgyPi5Provider(config={"max_retries": 2})
+    calls = {"n": 0}
+
+    def fake_once(prompt):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"error": "conversation update stream lost: subscriber fell behind updates, stalled for 7s", "top_pick": "NONE", "evaluations": []}
+        return {"top_pick": "PTT", "evaluations": [{"symbol": "PTT", "decision": "BUY", "confidence_score": 85}]}
+
+    with patch.object(prov, "_evaluate_once", side_effect=fake_once), \
+         patch("core.ai.providers.agy_pi5.time.sleep"):
+        res = prov.evaluate({"market_date": "2026-12-11", "candidates": []})
+        assert calls["n"] == 2, f"Expected 2 attempts, got {calls['n']}"
+        assert res["top_pick"] == "PTT"
+
+    # Quota error must NOT retry
+    calls["n"] = 0
+    def fake_quota(prompt):
+        calls["n"] += 1
+        return {"error": "Individual quota reached (429)", "top_pick": "NONE", "evaluations": []}
+
+    with patch.object(prov, "_evaluate_once", side_effect=fake_quota), \
+         patch("core.ai.providers.agy_pi5.time.sleep"):
+        res_q = prov.evaluate({"market_date": "2026-12-11", "candidates": []})
+        assert calls["n"] == 1, f"Expected 1 attempt on quota error, got {calls['n']}"
+        assert "quota" in res_q["error"].lower()
+    print("[PASS] test_agy_pi5_retry")
+
+
 if __name__ == "__main__":
     test_config_manager()
     test_ai_validator()
@@ -192,4 +223,5 @@ if __name__ == "__main__":
     test_select_auto_buy_candidates()
     test_slippage_guard()
     test_db_queue_lifecycle()
+    test_agy_pi5_retry()
     print("\nALL TESTS PASSED!")
