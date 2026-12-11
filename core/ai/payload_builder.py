@@ -64,7 +64,7 @@ def build_candidate_payload(conn, symbols: list = None, target_date: str = None,
                 FROM public.bot_trade_signals
                 WHERE status = 'PENDING'
                   AND trade_date = %s
-                ORDER BY priority DESC, id ASC
+                ORDER BY (CASE WHEN trigger_price <= 10.0 THEN 1 WHEN trigger_price <= 20.0 THEN 2 WHEN trigger_price < 30.0 THEN 3 ELSE 4 END), priority DESC, id ASC
                 LIMIT %s;
             """, (target_date, max_candidates))
             rows = cur.fetchall()
@@ -76,7 +76,7 @@ def build_candidate_payload(conn, symbols: list = None, target_date: str = None,
                     SELECT symbol
                     FROM public.v_bot_buy_opportunities
                     WHERE trade_date = %s
-                    ORDER BY (CASE WHEN trigger_price <= 10.0 THEN 1 ELSE 2 END), priority DESC, macd_12_26_9_hist DESC
+                    ORDER BY (CASE WHEN trigger_price <= 10.0 THEN 1 WHEN trigger_price <= 20.0 THEN 2 WHEN trigger_price < 30.0 THEN 3 ELSE 4 END), priority DESC, macd_12_26_9_hist DESC
                     LIMIT %s;
                 """, (target_date, max_candidates))
                 symbols = [r["symbol"] for r in cur.fetchall()]

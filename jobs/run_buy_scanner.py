@@ -128,7 +128,7 @@ async def scan_and_notify(
                     WHERE s.status = 'PENDING' 
                       AND s.trade_date = (SELECT MAX(trade_date) FROM public.bot_trade_signals WHERE status = 'PENDING')
                       AND s.symbol = ANY(%s)
-                    ORDER BY s.priority DESC, s.id ASC;
+                    ORDER BY (CASE WHEN s.trigger_price <= 10.0 THEN 1 WHEN s.trigger_price <= 20.0 THEN 2 WHEN s.trigger_price < 30.0 THEN 3 ELSE 4 END), s.priority DESC, s.id ASC;
                 """, (target_symbols,))
             else:
                 cur.execute("""
@@ -142,7 +142,7 @@ async def scan_and_notify(
                     ) a
                     WHERE s.status = 'PENDING' 
                       AND s.trade_date = (SELECT MAX(trade_date) FROM public.bot_trade_signals WHERE status = 'PENDING')
-                    ORDER BY s.priority DESC, s.id ASC;
+                    ORDER BY (CASE WHEN s.trigger_price <= 10.0 THEN 1 WHEN s.trigger_price <= 20.0 THEN 2 WHEN s.trigger_price < 30.0 THEN 3 ELSE 4 END), s.priority DESC, s.id ASC;
                 """)
             signals = cur.fetchall()
 
