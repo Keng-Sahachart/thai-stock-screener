@@ -395,6 +395,105 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
         await show_ai_candidate_charts(update, context, mode=mode)
         return
 
+    if action == "wait_mkt_no":
+        sym = data[1] if len(data) > 1 else ""
+        await query.answer("ยกเลิกการรอตลาดเปิดแล้ว")
+        msg_txt = f"❌ <b>ยกเลิกคำสั่งซื้อ {sym} แล้ว</b> <i>(ไม่รอตลาดเปิด)</i>"
+        try:
+            if query.message.photo:
+                await query.edit_message_caption(caption=msg_txt, parse_mode="HTML")
+            else:
+                await query.edit_message_text(msg_txt, parse_mode="HTML")
+        except Exception:
+            pass
+        return
+
+    if action in ("wait_mkt_app", "wait_mkt_mbuy"):
+        from datetime import time as _dtime
+        from jobs.run_auto_buy_executor import now_bangkok, compute_execute_after
+
+        now_bkk = now_bangkok()
+        exec_after = compute_execute_after(now_bkk, delay_minutes=0)
+        conn = get_db_connection()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                if action == "wait_mkt_app":
+                    signal_id = int(data[1])
+                    shares = int(data[2])
+                    cur.execute("""
+                        SELECT s.*, i.atr14
+                        FROM public.bot_trade_signals s
+                        LEFT JOIN public.mv_stock_indicators i
+                            ON s.symbol = i.symbol AND s.trade_date = i.trade_date
+                        WHERE s.id = %s;
+                    """, (signal_id,))
+                    sig = cur.fetchone()
+                    if not sig:
+                        await query.answer("⚠️ ไม่พบข้อมูลสัญญาณนี้", show_alert=True)
+                        return
+                    sym = sig["symbol"]
+                    price = float(sig["trigger_price"])
+                    sl = float(sig["stop_loss_plan"])
+                    atr_val = float(sig["atr14"]) if sig.get("atr14") else None
+                    src_type = "USER_MARKET"
+                else:
+                    signal_id = None
+                    sym = data[1].upper()
+                    shares = int(data[2])
+                    price = float(data[3])
+                    sl = recalculate_stop_loss(price)
+                    atr_val = None
+                    src_type = "USER_FIXED"
+
+                cur.execute("""
+                    INSERT INTO public.bot_auto_buy_queue (
+                        signal_id, trade_date, symbol, source_type,
+                        recommended_shares, trigger_price, stop_loss_plan, atr14,
+                        confidence_score, vi_grade, ai_verdict,
+                        status, execute_after
+                    ) VALUES (
+                        %s, CURRENT_DATE, %s, %s,
+                        %s, %s, %s, %s,
+                        NULL, NULL, 'ผู้ใช้ยืนยันให้รอตลาดเปิดแล้วส่งซ้ำ',
+                        'QUEUED', %s
+                    )
+                    ON CONFLICT (trade_date, symbol) WHERE status IN ('QUEUED', 'EXECUTED')
+                    DO NOTHING
+                    RETURNING queue_id;
+                """, (signal_id, sym, src_type, shares, price, sl, atr_val, exec_after))
+                q_row = cur.fetchone()
+                conn.commit()
+        finally:
+            conn.close()
+
+        if q_row:
+            qid = q_row["queue_id"]
+            exec_str = exec_after.strftime("%H:%M น.")
+            log_event("USER_BUY_QUEUED", f"ผู้ใช้ยืนยันรอตลาดเปิดซื้อ {sym} {shares:,} หุ้น (ส่งหลัง {exec_str})", symbol=sym, level="INFO")
+            await query.answer(f"⏳ เข้าคิวรอตลาดเปิด ({exec_str}) แล้ว")
+            confirm_txt = (
+                f"⏳ <b>บันทึกคิวรอตลาดเปิดสำเร็จ</b>\n"
+                f"• หุ้น: <b>{sym}</b>\n"
+                f"• จำนวน: <code>{shares:,}</code> หุ้น\n"
+                f"• ประเภท: <code>{'ราคาตลาดสด' if src_type == 'USER_MARKET' else f'Fix ราคา {price:.2f} บ.'}</code>\n"
+                f"• กำหนดส่งคำสั่งอัตโนมัติ: <code>{exec_str}</code>\n\n"
+                f"<i>(ระบบจะส่งคำสั่งซื้อให้อัตโนมัติทันทีเมื่อตลาดเปิดรอบถัดไป)</i>"
+            )
+            kbd = InlineKeyboardMarkup([[InlineKeyboardButton(f"❌ ยกเลิกคิว {sym}", callback_data=f"cancel_abq:{qid}")]])
+        else:
+            await query.answer(f"⚠️ หุ้น {sym} อยู่ในคิวรอซื้อหรือซื้อไปแล้ววันนี้", show_alert=True)
+            confirm_txt = f"⚠️ <b>หุ้น {sym} อยู่ในคิวรอซื้อหรือดำเนินการไปแล้วสำหรับวันนี้</b>"
+            kbd = None
+
+        try:
+            if query.message.photo:
+                await query.edit_message_caption(caption=confirm_txt, parse_mode="HTML", reply_markup=kbd)
+            else:
+                await query.edit_message_text(confirm_txt, parse_mode="HTML", reply_markup=kbd)
+        except Exception:
+            pass
+        return
+
     if action == "ab_toggle":
         from core.config_manager import toggle_auto_buy_enabled, get_auto_buy_controls
         ok, new_state = toggle_auto_buy_enabled()
@@ -759,7 +858,24 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                     parse_mode="HTML"
                 )
             else:
-                await query.edit_message_text(f"❌ <b>ส่งคำสั่งซื้อไม่สำเร็จ:</b>\n\n{exec_res.get('error')}", parse_mode="HTML")
+                from datetime import time as _dtime
+                from jobs.run_auto_buy_executor import now_bangkok, compute_execute_after
+                now_bkk = now_bangkok()
+                if exec_res.get("market_closed") and now_bkk.time() < _dtime(14, 32):
+                    exec_after = compute_execute_after(now_bkk, delay_minutes=0)
+                    exec_str = exec_after.strftime("%H:%M น.")
+                    ask_txt = (
+                        f"⏸️ <b>ตลาดปิดทำการชั่วคราว ({sym})</b>\n"
+                        f"• สาเหตุ: {html.escape(str(exec_res.get('error', '')))}\n\n"
+                        f"❓ <b>ต้องการให้ระบบรอตลาดเปิด ({exec_str}) แล้วส่งคำสั่งซื้อ {shares:,} หุ้น @ {price:.2f} บ. ให้อัตโนมัติไหมครับ?</b>"
+                    )
+                    ask_kbd = InlineKeyboardMarkup([
+                        [InlineKeyboardButton(f"⏳ รอตลาดเปิดแล้วส่งซ้ำ ({exec_str})", callback_data=f"wait_mkt_mbuy:{sym}:{shares}:{price}")],
+                        [InlineKeyboardButton("❌ ไม่ต้องรอ (ยกเลิก)", callback_data=f"wait_mkt_no:{sym}")],
+                    ])
+                    await query.edit_message_text(ask_txt, parse_mode="HTML", reply_markup=ask_kbd)
+                else:
+                    await query.edit_message_text(f"❌ <b>ส่งคำสั่งซื้อไม่สำเร็จ:</b>\n\n{exec_res.get('error')}", parse_mode="HTML")
             return
 
     # =========================================================================
@@ -1024,11 +1140,29 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                         parse_mode="HTML"
                     )
                 else:
-                    await query.answer("❌ ส่งคำสั่งซื้อไม่สำเร็จ!", show_alert=True)
-                    await query.edit_message_caption(
-                        caption=f"❌ <b>ส่งคำสั่งซื้อล้มเหลว ({sym})</b>\nสาเหตุ: {exec_result.get('error')}",
-                        parse_mode="HTML"
-                    )
+                    from datetime import time as _dtime
+                    from jobs.run_auto_buy_executor import now_bangkok, compute_execute_after
+                    now_bkk = now_bangkok()
+                    if exec_result.get("market_closed") and now_bkk.time() < _dtime(14, 32):
+                        exec_after = compute_execute_after(now_bkk, delay_minutes=0)
+                        exec_str = exec_after.strftime("%H:%M น.")
+                        ask_txt = (
+                            f"⏸️ <b>ตลาดปิดทำการชั่วคราว ({sym})</b>\n"
+                            f"• สาเหตุ: {html.escape(str(exec_result.get('error', '')))}\n\n"
+                            f"❓ <b>ต้องการให้ระบบรอตลาดเปิด ({exec_str}) แล้วส่งคำสั่งซื้อ {final_shares:,} หุ้น (ราคาตลาดสด) ให้อัตโนมัติไหมครับ?</b>"
+                        )
+                        ask_kbd = InlineKeyboardMarkup([
+                            [InlineKeyboardButton(f"⏳ รอตลาดเปิดแล้วส่งซ้ำ ({exec_str})", callback_data=f"wait_mkt_app:{signal_id}:{final_shares}")],
+                            [InlineKeyboardButton("❌ ไม่ต้องรอ (ยกเลิก)", callback_data=f"wait_mkt_no:{sym}")],
+                        ])
+                        await query.answer("⏸️ ตลาดปิดอยู่ — กดยืนยันเพื่อรอตลาดเปิด")
+                        await query.edit_message_caption(caption=ask_txt, parse_mode="HTML", reply_markup=ask_kbd)
+                    else:
+                        await query.answer("❌ ส่งคำสั่งซื้อไม่สำเร็จ!", show_alert=True)
+                        await query.edit_message_caption(
+                            caption=f"❌ <b>ส่งคำสั่งซื้อล้มเหลว ({sym})</b>\nสาเหตุ: {exec_result.get('error')}",
+                            parse_mode="HTML"
+                        )
 
             # 3. กดยกเลิก/ปฏิเสธสัญญาณ (rej:signal_id)
             elif action == "rej":

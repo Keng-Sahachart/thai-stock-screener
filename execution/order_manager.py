@@ -132,7 +132,7 @@ def place_buy_order(signal_id: int, symbol: str, volume: int, target_price: floa
         if not is_open:
             err_msg = f"ไม่สามารถส่งคำสั่งซื้อจริงได้: {mkt_reason}"
             print(f"[ORDER MGR REJECTED] {err_msg}")
-            return {"success": False, "error": err_msg}
+            return {"success": False, "market_closed": True, "error": err_msg}
 
     # 3. ส่งคำสั่งตามโหมด
     if is_dry_run:

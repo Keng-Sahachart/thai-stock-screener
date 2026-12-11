@@ -342,57 +342,80 @@ async def scan_and_notify(
                     await bot.send_message(chat_id=target_chat, text=err_html, parse_mode="HTML")
 
             # =================================================================
-            # ⏳ 3. AUTO-BUY QUEUE (2-Phase: Pre-Market Queue + Delay Check)
+            # ⏳ 3. AUTO-BUY QUEUE / PREVIEW (2-Phase: Pre-Market Queue + Delay Check)
             # =================================================================
             queued_symbols = set()
-            if ab_cfg.get("enabled", False) and not target_symbols:
+            if not target_symbols:
                 selected_ab = select_auto_buy_candidates(signals, ai_lookup, ab_cfg, owned_symbols=set(owned_map.keys()))
-                if selected_ab:
-                    delay_min = int(ab_cfg.get("delay_minutes", 15))
-                    inserted_q = enqueue_auto_buy_candidates(conn, selected_ab, delay_minutes=delay_min)
-                    if inserted_q:
-                        ab_lines = [
-                            f"⏳ <b>[AUTO-BUY QUEUE] เตรียมสั่งซื้ออัตโนมัติ {len(inserted_q)} ตัว</b>",
-                            f"• โหมด: <code>{ab_cfg.get('source_mode')}</code> | Delay: <code>{delay_min} นาที</code> | Max: <code>{ab_cfg.get('max_picks_per_day')} ตัว/วัน</code>",
-                            ""
-                        ]
-                        ab_keyboard = []
-                        for qi in inserted_q:
-                            queued_symbols.add(qi["symbol"])
-                            exec_t = qi["execute_after"].strftime("%H:%M น.") if qi.get("execute_after") else "-"
-                            sc_txt = f"AI {qi['confidence_score']}/100 ({qi.get('vi_grade') or '-'})" if qi.get("confidence_score") is not None else "Logic Priority"
-                            ab_lines.append(
-                                f"• <b>{qi['symbol']}</b>: <code>{qi['recommended_shares']:,}</code> หุ้น @ <code>{float(qi['trigger_price']):.2f}</code> "
-                                f"| {sc_txt}\n"
-                                f"  ⏰ จะส่งคำสั่งหลังเวลา: <code>{exec_t}</code>"
-                            )
+                if ab_cfg.get("enabled", False):
+                    if selected_ab:
+                        delay_min = int(ab_cfg.get("delay_minutes", 15))
+                        inserted_q = enqueue_auto_buy_candidates(conn, selected_ab, delay_minutes=delay_min)
+                        if inserted_q:
+                            ab_lines = [
+                                f"⏳ <b>[AUTO-BUY QUEUE] เตรียมสั่งซื้ออัตโนมัติ {len(inserted_q)} ตัว</b>",
+                                f"• โหมด: <code>{ab_cfg.get('source_mode')}</code> | Delay: <code>{delay_min} นาที</code> | Max: <code>{ab_cfg.get('max_picks_per_day')} ตัว/วัน</code>",
+                                ""
+                            ]
+                            ab_keyboard = []
+                            for qi in inserted_q:
+                                queued_symbols.add(qi["symbol"])
+                                exec_t = qi["execute_after"].strftime("%H:%M น.") if qi.get("execute_after") else "-"
+                                sc_txt = f"AI {qi['confidence_score']}/100 ({qi.get('vi_grade') or '-'})" if qi.get("confidence_score") is not None else "Logic Priority"
+                                ab_lines.append(
+                                    f"• <b>{qi['symbol']}</b>: <code>{qi['recommended_shares']:,}</code> หุ้น @ <code>{float(qi['trigger_price']):.2f}</code> "
+                                    f"| {sc_txt}\n"
+                                    f"  ⏰ จะส่งคำสั่งหลังเวลา: <code>{exec_t}</code>"
+                                )
+                                ab_keyboard.append([
+                                    InlineKeyboardButton(f"❌ ยกเลิก {qi['symbol']}", callback_data=f"cancel_abq:{qi['queue_id']}"),
+                                    InlineKeyboardButton(f"⚡ ซื้อ {qi['symbol']} เลย", callback_data=f"exec_abq:{qi['queue_id']}"),
+                                ])
                             ab_keyboard.append([
-                                InlineKeyboardButton(f"❌ ยกเลิก {qi['symbol']}", callback_data=f"cancel_abq:{qi['queue_id']}"),
-                                InlineKeyboardButton(f"⚡ ซื้อ {qi['symbol']} เลย", callback_data=f"exec_abq:{qi['queue_id']}"),
+                                InlineKeyboardButton("🛑 ยกเลิกคิวทั้งหมดวันนี้", callback_data="cancel_abq_all")
                             ])
-                        ab_keyboard.append([
-                            InlineKeyboardButton("🛑 ยกเลิกคิวทั้งหมดวันนี้", callback_data="cancel_abq_all")
-                        ])
-                        ab_lines.append("\n<i>(หากไม่กดยกเลิก ระบบจะยิงคำสั่งซื้ออัตโนมัติเมื่อถึงเวลาและตลาดเปิดทำการ)</i>")
+                            ab_lines.append("\n<i>(หากไม่กดยกเลิก ระบบจะยิงคำสั่งซื้ออัตโนมัติเมื่อถึงเวลาและตลาดเปิดทำการ)</i>")
+                            await bot.send_message(
+                                chat_id=target_chat,
+                                text="\n".join(ab_lines),
+                                parse_mode="HTML",
+                                reply_markup=InlineKeyboardMarkup(ab_keyboard)
+                            )
+
+                            # หากตั้ง Delay = 0 และอยู่ในโหมด dry_run หรือตลาดเปิดอยู่ ให้ยิงทันที
+                            if delay_min == 0:
+                                from risk_manager import is_market_trading_time
+                                is_dry = config.get("trading_mode", {}).get("dry_run", True)
+                                if is_dry or is_market_trading_time()[0]:
+                                    await run_auto_buy_executor(force_ignore_delay=False)
+                    else:
                         await bot.send_message(
                             chat_id=target_chat,
-                            text="\n".join(ab_lines),
-                            parse_mode="HTML",
-                            reply_markup=InlineKeyboardMarkup(ab_keyboard)
+                            text="ℹ️ <b>[AUTO-BUY QUEUE]</b> ไม่มีหุ้นผ่านเกณฑ์ Auto-Buy ในรอบนี้ (ไม่ส่งคำสั่งซื้ออัตโนมัติ)",
+                            parse_mode="HTML"
                         )
-
-                        # หากตั้ง Delay = 0 และอยู่ในโหมด dry_run หรือตลาดเปิดอยู่ ให้ยิงทันที
-                        if delay_min == 0:
-                            from risk_manager import is_market_trading_time
-                            is_dry = config.get("trading_mode", {}).get("dry_run", True)
-                            if is_dry or is_market_trading_time()[0]:
-                                await run_auto_buy_executor(force_ignore_delay=False)
                 else:
-                    await bot.send_message(
-                        chat_id=target_chat,
-                        text="ℹ️ <b>[AUTO-BUY QUEUE]</b> ไม่มีหุ้นผ่านเกณฑ์ Auto-Buy ในรอบนี้ (ไม่ส่งคำสั่งซื้ออัตโนมัติ)",
-                        parse_mode="HTML"
-                    )
+                    # กรณีปิด Auto-Buy อยู่ ให้แจ้ง Preview ว่าตัวไหนเข้าเกณฑ์ Auto-Buy ตาม Config
+                    max_p = ab_cfg.get("max_picks_per_day", 2)
+                    src_m = ab_cfg.get("source_mode", "ai_only")
+                    if selected_ab:
+                        picks_str = ", ".join([
+                            f"<b>{x['symbol']}</b> ({x['confidence_score']}/100)" if x.get("confidence_score") is not None else f"<b>{x['symbol']}</b>"
+                            for x in selected_ab
+                        ])
+                        prev_msg = (
+                            f"🎯 <b>[สรุปตัวเต็ง Auto-Buy ตาม Config]</b>\n"
+                            f"• โหมด: <code>{src_m}</code> | โควตา: <code>{max_p} ตัว/วัน</code>\n"
+                            f"• หุ้นที่เข้าเกณฑ์: {picks_str}\n"
+                            f"<i>(ปัจจุบันปิด Auto-Buy อยู่ — พิมพ์ /auto_buy on หากต้องการให้ซื้ออัตโนมัติ)</i>"
+                        )
+                    else:
+                        prev_msg = (
+                            f"🎯 <b>[สรุปตัวเต็ง Auto-Buy ตาม Config]</b>\n"
+                            f"• โหมด: <code>{src_m}</code> | โควตา: <code>{max_p} ตัว/วัน</code>\n"
+                            f"• <i>ยังไม่มีหุ้นผ่านเกณฑ์ Auto-Buy ในรอบนี้ (และ Auto-Buy ปิดอยู่)</i>"
+                        )
+                    await bot.send_message(chat_id=target_chat, text=prev_msg, parse_mode="HTML")
 
             # =================================================================
             # 📊 INDIVIDUAL CANDIDATE CARDS (พร้อมกราฟ)

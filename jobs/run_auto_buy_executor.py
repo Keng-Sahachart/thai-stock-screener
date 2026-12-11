@@ -281,27 +281,33 @@ async def execute_single_queue_item(
         if now_bangkok() < exec_after:
             return {"success": False, "deferred": True, "error": f"ยังไม่ถึงเวลา execute_after ({exec_after.strftime('%H:%M')})"}
 
-    # 1. ตรวจ Portfolio Guardrails
-    ok_guard, guard_err = _check_portfolio_guardrails(conn, ab_cfg)
-    if not ok_guard:
-        with conn.cursor() as cur:
-            cur.execute("""
-                UPDATE public.bot_auto_buy_queue
-                SET status = 'SKIPPED_RISK', error_message = %s, executed_at = timezone('Asia/Bangkok', now())
-                WHERE queue_id = %s;
-            """, (guard_err, queue_id))
-            conn.commit()
-        log_event("AUTO_BUY_SKIPPED_RISK", f"ข้าม Auto-Buy {sym}: {guard_err}", symbol=sym, level="WARNING")
-        if bot and target_chat:
-            await bot.send_message(
-                chat_id=target_chat,
-                text=f"⚠️ <b>[AUTO-BUY SKIPPED: {sym}]</b>\n• สาเหตุ: {html.escape(guard_err)}",
-                parse_mode="HTML"
-            )
-        return {"success": False, "skipped_risk": True, "error": guard_err}
+    source_type = str(q_item.get("source_type") or "AI").upper()
+    is_user_pending = source_type in ("USER_MARKET", "USER_FIXED")
 
-    # 2. ส่งคำสั่งซื้อผ่าน Order Manager (พร้อม Slippage Guard และ atr14)
+    # 1. ตรวจ Portfolio Guardrails (ข้ามสำหรับคำสั่งที่ผู้ใช้ยืนยันเอง)
+    if not is_user_pending:
+        ok_guard, guard_err = _check_portfolio_guardrails(conn, ab_cfg)
+        if not ok_guard:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    UPDATE public.bot_auto_buy_queue
+                    SET status = 'SKIPPED_RISK', error_message = %s, executed_at = timezone('Asia/Bangkok', now())
+                    WHERE queue_id = %s;
+                """, (guard_err, queue_id))
+                conn.commit()
+            log_event("AUTO_BUY_SKIPPED_RISK", f"ข้าม Auto-Buy {sym}: {guard_err}", symbol=sym, level="WARNING")
+            if bot and target_chat:
+                await bot.send_message(
+                    chat_id=target_chat,
+                    text=f"⚠️ <b>[AUTO-BUY SKIPPED: {sym}]</b>\n• สาเหตุ: {html.escape(guard_err)}",
+                    parse_mode="HTML"
+                )
+            return {"success": False, "skipped_risk": True, "error": guard_err}
+
+    # 2. ส่งคำสั่งซื้อผ่าน Order Manager
     atr_val = float(q_item["atr14"]) if q_item.get("atr14") else None
+    is_fixed = (source_type == "USER_FIXED")
+    slip_limit = None if is_user_pending else float(ab_cfg.get("max_slippage_pct", 2.5))
     order_res = place_buy_order(
         signal_id=q_item.get("signal_id"),
         symbol=sym,
@@ -309,8 +315,8 @@ async def execute_single_queue_item(
         target_price=float(q_item["trigger_price"]),
         stop_loss_plan=float(q_item["stop_loss_plan"]),
         atr14=atr_val,
-        is_fixed_price=False,
-        max_slippage_pct=float(ab_cfg.get("max_slippage_pct", 2.5)),
+        is_fixed_price=is_fixed,
+        max_slippage_pct=slip_limit,
     )
 
     with conn.cursor() as cur:
@@ -363,10 +369,9 @@ async def execute_single_queue_item(
 
 
 async def run_auto_buy_executor(force_ignore_delay: bool = False):
-    """ประมวลผลคิว Auto-Buy ที่ถึงกำหนดเวลาแล้ว"""
+    """ประมวลผลคิว Auto-Buy และคิว User รอตลาดเปิด ที่ถึงกำหนดเวลาแล้ว"""
     ab_cfg = get_auto_buy_controls()
-    if not ab_cfg.get("enabled", False):
-        return
+    ab_enabled = bool(ab_cfg.get("enabled", False))
 
     conn = get_db_connection()
     bot = Bot(token=TOKEN, request=HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)) if TOKEN else None
@@ -380,29 +385,34 @@ async def run_auto_buy_executor(force_ignore_delay: bool = False):
             """)
             conn.commit()
 
-            # 2. นับจำนวนที่ EXECUTED ไปแล้ววันนี้ เทียบกับ max_picks_per_day
+            # 2. นับจำนวน AI/Logic Auto-Buy ที่ EXECUTED ไปแล้ววันนี้ เทียบกับ max_picks_per_day
             max_picks = int(ab_cfg.get("max_picks_per_day", 2))
             cur.execute("""
                 SELECT COUNT(*) AS cnt
                 FROM public.bot_auto_buy_queue
-                WHERE trade_date = CURRENT_DATE AND status = 'EXECUTED';
+                WHERE trade_date = CURRENT_DATE
+                  AND status = 'EXECUTED'
+                  AND source_type NOT IN ('USER_MARKET', 'USER_FIXED');
             """)
             executed_today = int((cur.fetchone() or {}).get("cnt") or 0)
             remaining_quota = max(0, max_picks - executed_today)
 
-            # 3. ดึงรายการคิวที่ถึงเวลาแล้ว
+            # 3. ดึงรายการคิวที่ถึงเวลาแล้ว (ถ้าปิด Auto-Buy ให้ดึงเฉพาะ USER_MARKET / USER_FIXED)
+            source_filter = "" if ab_enabled else "AND source_type IN ('USER_MARKET', 'USER_FIXED')"
             if force_ignore_delay:
-                cur.execute("""
+                cur.execute(f"""
                     SELECT * FROM public.bot_auto_buy_queue
                     WHERE status = 'QUEUED' AND trade_date = CURRENT_DATE
+                    {source_filter}
                     ORDER BY COALESCE(confidence_score, 0) DESC, queue_id ASC;
                 """)
             else:
-                cur.execute("""
+                cur.execute(f"""
                     SELECT * FROM public.bot_auto_buy_queue
                     WHERE status = 'QUEUED'
                       AND trade_date = CURRENT_DATE
                       AND execute_after <= timezone('Asia/Bangkok', now())
+                      {source_filter}
                     ORDER BY COALESCE(confidence_score, 0) DESC, queue_id ASC;
                 """)
             due_items = cur.fetchall()
@@ -410,9 +420,10 @@ async def run_auto_buy_executor(force_ignore_delay: bool = False):
         if not due_items:
             return
 
-        print(f"🤖 [AUTO-BUY EXECUTOR] พบคิวถึงกำหนด {len(due_items)} รายการ (โควตาวันนี้คงเหลือ: {remaining_quota})")
+        print(f"🤖 [AUTO-BUY EXECUTOR] พบคิวถึงกำหนด {len(due_items)} รายการ (โควตา AI/Logic คงเหลือ: {remaining_quota})")
         for item in due_items:
-            if remaining_quota <= 0:
+            is_user_item = str(item.get("source_type") or "").upper() in ("USER_MARKET", "USER_FIXED")
+            if not is_user_item and remaining_quota <= 0:
                 with conn.cursor() as cur:
                     cur.execute("""
                         UPDATE public.bot_auto_buy_queue
@@ -429,7 +440,7 @@ async def run_auto_buy_executor(force_ignore_delay: bool = False):
                 chat_id=CHAT_ID,
                 ignore_delay=force_ignore_delay,
             )
-            if res.get("success"):
+            if res.get("success") and not is_user_item:
                 remaining_quota -= 1
     finally:
         conn.close()

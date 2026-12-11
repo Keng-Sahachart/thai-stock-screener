@@ -37,6 +37,7 @@ from jobs.run_auto_buy_executor import (
     get_db_connection,
 )
 from execution.settrade_executor import execute_real_buy
+from execution.order_manager import place_buy_order
 
 
 def test_config_manager():
@@ -219,6 +220,28 @@ def test_agy_pi5_retry():
     print("[PASS] test_agy_pi5_retry")
 
 
+def test_market_closed_flag():
+    fake_cfg = {
+        "trading_mode": {"dry_run": False},
+        "risk_management": {"check_market_hours": True},
+        "budget_limits": {"max_trades_per_day": 99, "max_amount_per_day_thb": 100000.0},
+    }
+    with patch("execution.order_manager.load_config", return_value=fake_cfg), \
+         patch("execution.order_manager.check_daily_budget_limits", return_value=(True, "")), \
+         patch("execution.order_manager.is_market_trading_time", return_value=(False, "ช่วงพักกลางวัน Intermission")):
+        res = place_buy_order(
+            signal_id=None,
+            symbol="MCS",
+            volume=100,
+            target_price=7.90,
+            stop_loss_plan=7.50,
+            is_fixed_price=True,
+        )
+        assert res["success"] is False
+        assert res.get("market_closed") is True
+    print("[PASS] test_market_closed_flag")
+
+
 if __name__ == "__main__":
     test_config_manager()
     test_ai_validator()
@@ -227,4 +250,5 @@ if __name__ == "__main__":
     test_slippage_guard()
     test_db_queue_lifecycle()
     test_agy_pi5_retry()
+    test_market_closed_flag()
     print("\nALL TESTS PASSED!")

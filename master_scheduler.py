@@ -401,10 +401,27 @@ class SchedulerEngine(threading.Thread):
                             daemon=True
                         ).start()
 
-                # 4.4 Auto-Buy Queue Executor: รันทุก 2 นาทีหลังตลาดเปิด 10:02 น. (เฉพาะเมื่อเปิด auto_buy_controls.enabled)
+                # 4.4 Auto-Buy Queue Executor: รันทุก 2 นาทีหลังตลาดเปิด 10:02 น. (เมื่อเปิด Auto-Buy หรือมีคิวรอตลาดเปิดที่ User ยืนยันไว้)
                 if cur_time >= dtime(10, 2, 0) and (cur_minute % 2 == 0):
                     ab_enabled = bool(load_bot_config().get("auto_buy_controls", {}).get("enabled", False))
-                    if ab_enabled and self.last_run_minute["auto_buy_executor"] != current_minute_str:
+                    has_user_q = False
+                    if not ab_enabled:
+                        try:
+                            import psycopg2
+                            _c = psycopg2.connect(
+                                host=os.getenv("posql_host", "localhost"),
+                                port=os.getenv("posql_port", "5432"),
+                                dbname=os.getenv("posql_db", "stocks"),
+                                user=os.getenv("posql_user", "postgres"),
+                                password=os.getenv("posql_password", "postgres")
+                            )
+                            with _c.cursor() as _cur:
+                                _cur.execute("SELECT 1 FROM public.bot_auto_buy_queue WHERE status = 'QUEUED' AND trade_date = CURRENT_DATE AND source_type IN ('USER_MARKET', 'USER_FIXED') LIMIT 1;")
+                                has_user_q = _cur.fetchone() is not None
+                            _c.close()
+                        except Exception:
+                            has_user_q = False
+                    if (ab_enabled or has_user_q) and self.last_run_minute["auto_buy_executor"] != current_minute_str:
                         self.last_run_minute["auto_buy_executor"] = current_minute_str
                         self.last_run_time["auto_buy_executor"] = now
                         threading.Thread(
