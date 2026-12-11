@@ -86,13 +86,17 @@ def compute_execute_after(now_bkk: datetime, delay_minutes: int) -> datetime:
     return candidate
 
 
-def select_auto_buy_candidates(signals: list, ai_lookup: dict, ab_cfg: dict) -> list:
+def select_auto_buy_candidates(signals: list, ai_lookup: dict, ab_cfg: dict, owned_symbols: set = None) -> list:
     """
     คัดเลือกหุ้นเข้าคิว Auto-Buy ตาม source_mode และเกณฑ์ Multi-Filter:
     - ai_only: เฉพาะหุ้นที่ AI แนะนำ BUY และผ่านเกณฑ์คะแนน/Trap/VI Grade
     - logic_only: เรียงตามลำดับ Logic (priority DESC, id ASC)
     - ai_with_logic_fallback: ใช้ AI ก่อน หากไม่มีผล AI ค่อยใช้ Logic
+    (ข้ามหุ้นที่อยู่ใน owned_symbols เสมอ เพื่อไม่ให้ Auto-Buy ซื้อซ้ำหุ้นที่ถืออยู่แล้ว)
     """
+    owned_set = {str(s).upper() for s in (owned_symbols or set())}
+    filtered_signals = [s for s in signals if str(s.get("symbol") or "").upper() not in owned_set]
+
     source_mode = ab_cfg.get("source_mode", "ai_only")
     max_picks = max(1, int(ab_cfg.get("max_picks_per_day", 2)))
     min_score = int(ab_cfg.get("min_confidence_score", 80))
@@ -101,7 +105,7 @@ def select_auto_buy_candidates(signals: list, ai_lookup: dict, ab_cfg: dict) -> 
 
     def _from_ai():
         matched = []
-        for sig in signals:
+        for sig in filtered_signals:
             sym = sig["symbol"]
             ev = ai_lookup.get(sym)
             if not ev:
@@ -129,7 +133,7 @@ def select_auto_buy_candidates(signals: list, ai_lookup: dict, ab_cfg: dict) -> 
         return matched[:max_picks]
 
     def _from_logic():
-        ordered = sorted(signals, key=lambda x: (-int(x.get("priority", 0) or 0), int(x.get("id", 0) or 0)))
+        ordered = sorted(filtered_signals, key=lambda x: (-int(x.get("priority", 0) or 0), int(x.get("id", 0) or 0)))
         out = []
         for sig in ordered[:max_picks]:
             item = dict(sig)

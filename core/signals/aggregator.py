@@ -107,7 +107,7 @@ def run_signal_aggregator():
         merged_signals = {}
         for s in raw_signals:
             sym = s["symbol"]
-            if sym in excluded_symbols or sym in owned_symbols:
+            if sym in excluded_symbols:
                 continue
             if sym not in merged_signals or s["priority"] > merged_signals[sym]["priority"]:
                 merged_signals[sym] = s

@@ -122,6 +122,9 @@ def test_select_auto_buy_candidates():
 
     res_fb = select_auto_buy_candidates(signals, {}, {**ab_cfg, "source_mode": "ai_with_logic_fallback"})
     assert [x["symbol"] for x in res_fb] == ["BBB", "CCC"], f"Unexpected Fallback picks: {res_fb}"
+
+    res_owned = select_auto_buy_candidates(signals, ai_lookup, ab_cfg, owned_symbols={"AAA"})
+    assert [x["symbol"] for x in res_owned] == ["CCC"], f"Expected AAA skipped as owned, got {res_owned}"
     print("[PASS] test_select_auto_buy_candidates")
 
 

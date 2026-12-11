@@ -239,6 +239,50 @@ async def scan_and_notify(
             ab_cfg = get_auto_buy_controls()
             ai_lookup = {}
 
+            # ดึงข้อมูลหุ้นที่ถืออยู่ในพอร์ตปัจจุบัน + วันที่ซื้อล่าสุด (จาก portfolio_stock, bot_active_positions, bot_orders)
+            owned_map = {}
+            cur.execute("""
+                SELECT symbol, current_volume, average_price
+                FROM public.portfolio_stock
+                WHERE imported_at = (SELECT MAX(imported_at) FROM public.portfolio_stock)
+                  AND current_volume > 0;
+            """)
+            for r in cur.fetchall():
+                owned_map[r["symbol"]] = {
+                    "volume": int(r["current_volume"] or 0),
+                    "avg_price": float(r["average_price"] or 0.0),
+                    "last_buy_date": None,
+                }
+
+            cur.execute("""
+                SELECT symbol, current_volume, entry_price, entry_date
+                FROM public.bot_active_positions
+                WHERE status = 'OPEN';
+            """)
+            for r in cur.fetchall():
+                sym_k = r["symbol"]
+                if sym_k not in owned_map:
+                    owned_map[sym_k] = {
+                        "volume": int(r["current_volume"] or 0),
+                        "avg_price": float(r["entry_price"] or 0.0),
+                        "last_buy_date": r["entry_date"],
+                    }
+                elif not owned_map[sym_k]["last_buy_date"] and r["entry_date"]:
+                    owned_map[sym_k]["last_buy_date"] = r["entry_date"]
+
+            if owned_map:
+                cur.execute("""
+                    SELECT symbol, MAX(COALESCE(executed_at, created_at)::date) AS last_buy_date
+                    FROM public.bot_orders
+                    WHERE symbol = ANY(%s)
+                      AND side = 'BUY'
+                      AND status IN ('FILLED', 'PARTIAL')
+                    GROUP BY symbol;
+                """, (list(owned_map.keys()),))
+                for r in cur.fetchall():
+                    if r["last_buy_date"]:
+                        owned_map[r["symbol"]]["last_buy_date"] = r["last_buy_date"]
+
             # =================================================================
             # 📊 1. เสนอซื้อด้วย LOGIC (ส่งเข้า Telegram เสมอ)
             # =================================================================
@@ -253,8 +297,9 @@ async def scan_and_notify(
                 s_sh = int(s["recommended_shares"])
                 s_cost = s_price * s_sh * 1.0025
                 s_reason = html.escape(str(s.get("reason") or s.get("signal_source") or ""))[:70]
+                in_port_tag = " 💼<i>[มีในพอร์ต]</i>" if s["symbol"] in owned_map else ""
                 logic_lines.append(
-                    f"{idx}. <b>{s['symbol']}</b> @ <code>{s_price:.2f}</code> "
+                    f"{idx}. <b>{s['symbol']}</b>{in_port_tag} @ <code>{s_price:.2f}</code> "
                     f"(SL <code>{s_sl:.2f}</code> | {s_sh:,} หุ้น ~{s_cost:,.0f} บ.)\n"
                     f"   └ <i>{s_reason}</i>"
                 )
@@ -301,7 +346,7 @@ async def scan_and_notify(
             # =================================================================
             queued_symbols = set()
             if ab_cfg.get("enabled", False) and not target_symbols:
-                selected_ab = select_auto_buy_candidates(signals, ai_lookup, ab_cfg)
+                selected_ab = select_auto_buy_candidates(signals, ai_lookup, ab_cfg, owned_symbols=set(owned_map.keys()))
                 if selected_ab:
                     delay_min = int(ab_cfg.get("delay_minutes", 15))
                     inserted_q = enqueue_auto_buy_candidates(conn, selected_ab, delay_minutes=delay_min)
@@ -382,19 +427,21 @@ async def scan_and_notify(
                         f"🔒 <i>(ปิดปุ่ม Approve เพื่อป้องกันการส่งคำสั่งซื้อซ้ำ)</i>"
                     )
 
-                # ตรวจสอบว่ามีหุ้นนี้อยู่ในพอร์ตแล้วหรือไม่
-                cur.execute("""
-                    SELECT current_volume, entry_price 
-                    FROM public.bot_active_positions 
-                    WHERE symbol = %s AND status = 'OPEN' 
-                    LIMIT 1;
-                """, (sym,))
-                owned_pos = cur.fetchone()
+                # ตรวจสอบว่ามีหุ้นนี้อยู่ในพอร์ตแล้วหรือไม่ พร้อมวันที่ซื้อล่าสุดและจำนวนวัน
+                owned_info = owned_map.get(sym)
                 owned_note = ""
-                if owned_pos:
+                if owned_info:
+                    last_dt = owned_info.get("last_buy_date")
+                    if last_dt:
+                        from datetime import date as _date
+                        days_ago = (_date.today() - last_dt).days
+                        date_part = f" | ซื้อล่าสุด: <code>{last_dt.strftime('%d/%m/%Y')}</code> (<code>{days_ago}</code> วันที่แล้ว)"
+                    else:
+                        date_part = " | ซื้อล่าสุด: <i>ไม่พบประวัติในระบบบอท</i>"
                     owned_note = (
-                        f"\n💼 <b>[หุ้นนี้มีอยู่ในพอร์ตแล้ว]:</b> "
-                        f"ถืออยู่ <code>{owned_pos['current_volume']:,}</code> หุ้น (ทุนเฉลี่ย <code>{float(owned_pos['entry_price']):.2f}</code> บ.)\n"
+                        f"\n💼 <b>[มีอยู่ในพอร์ตแล้ว]:</b> "
+                        f"ถืออยู่ <code>{owned_info['volume']:,}</code> หุ้น "
+                        f"(ทุนเฉลี่ย <code>{owned_info['avg_price']:.2f}</code> บ.{date_part})\n"
                     )
 
                 ai_ev = ai_lookup.get(sym)
