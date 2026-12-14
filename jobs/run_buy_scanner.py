@@ -237,7 +237,46 @@ async def scan_and_notify(
             config = load_config()
             ai_cfg = config.get("ai_evaluation", {})
             ab_cfg = get_auto_buy_controls()
+            budget_cfg = config.get("budget_limits", {})
+            min_lot_size = int(budget_cfg.get("min_lot_size", 100))
+            fee_buffer_pct = float(budget_cfg.get("fee_buffer_pct", 0.0025))
             ai_lookup = {}
+
+            # กรองเฉพาะหุ้นที่อำนาจซื้อคงเหลือ (line_available) สามารถซื้อขั้นต่ำ 1 Board Lot ได้
+            skipped_unaffordable = []
+            if not target_symbols:
+                affordable_signals = []
+                for s in signals:
+                    s_price = float(s["trigger_price"] or 0.0)
+                    s_avail = float(s.get("line_available") or 0.0)
+                    min_lot_cost = min_lot_size * s_price * (1.0 + fee_buffer_pct)
+                    if s_price <= 0 or s_avail < min_lot_cost:
+                        skipped_unaffordable.append(s["symbol"])
+                        continue
+
+                    # ปรับ recommended_shares ลงอัตโนมัติ หาก line_available ลดลงจากตอนรัน Aggregator
+                    rec_sh = int(s.get("recommended_shares") or min_lot_size)
+                    rec_cost = rec_sh * s_price * (1.0 + fee_buffer_pct)
+                    if rec_cost > s_avail:
+                        max_sh = int(s_avail / (s_price * (1.0 + fee_buffer_pct)) // min_lot_size) * min_lot_size
+                        s["recommended_shares"] = max(min_lot_size, max_sh)
+
+                    affordable_signals.append(s)
+
+                signals = affordable_signals
+                if not signals:
+                    skip_note = ""
+                    if skipped_unaffordable:
+                        skip_preview = ", ".join(skipped_unaffordable[:10])
+                        more_txt = f" (+อีก {len(skipped_unaffordable) - 10} ตัว)" if len(skipped_unaffordable) > 10 else ""
+                        skip_note = f"\n💸 <i>ข้าม {len(skipped_unaffordable)} ตัวที่เงินคงเหลือไม่พอซื้อขั้นต่ำ {min_lot_size} หุ้น: {skip_preview}{more_txt}</i>"
+                    await bot.send_message(
+                        chat_id=target_chat,
+                        text=f"🛡️ <b>ผลการสแกนประจำวัน</b>\nไม่พบสัญญาณซื้อที่อำนาจซื้อคงเหลือสามารถซื้อได้ในขณะนี้{skip_note}",
+                        parse_mode="HTML"
+                    )
+                    await notify_job_finish("Run Buy Scanner", elapsed_seconds=time.time() - start_t, summary="ไม่พบสัญญาณที่อำนาจซื้อเพียงพอ")
+                    return
 
             # ดึงข้อมูลหุ้นที่ถืออยู่ในพอร์ตปัจจุบัน + วันที่ซื้อล่าสุด (จาก portfolio_stock, bot_active_positions, bot_orders)
             owned_map = {}
@@ -305,6 +344,10 @@ async def scan_and_notify(
                 )
             if len(signals) > 15:
                 logic_lines.append(f"\n<i>...และอีก {len(signals) - 15} ตัว (แสดงการ์ดด้านล่าง)</i>")
+            if skipped_unaffordable:
+                skip_preview = ", ".join(skipped_unaffordable[:10])
+                more_txt = f" (+อีก {len(skipped_unaffordable) - 10} ตัว)" if len(skipped_unaffordable) > 10 else ""
+                logic_lines.append(f"\n💸 <i>ข้าม {len(skipped_unaffordable)} ตัวที่เงินคงเหลือไม่พอซื้อขั้นต่ำ {min_lot_size} หุ้น: {skip_preview}{more_txt}</i>")
 
             from core.ai.formatter import split_telegram_html
             for lchunk in split_telegram_html("\n".join(logic_lines), max_length=3800):
@@ -425,7 +468,14 @@ async def scan_and_notify(
                 p = float(sig["trigger_price"])
                 shares = int(sig["recommended_shares"])
                 line_avail = float(sig["line_available"] or 0)
-                cost = shares * p * 1.0025
+                cost = shares * p * (1.0 + fee_buffer_pct)
+                min_lot_cost = min_lot_size * p * (1.0 + fee_buffer_pct)
+                budget_note = ""
+                if line_avail < min_lot_cost:
+                    budget_note = (
+                        f"\n💸 <b>[อำนาจซื้อไม่พอ]:</b> เงินคงเหลือไม่พอซื้อขั้นต่ำ {min_lot_size} หุ้น "
+                        f"(ต้องใช้ ~<code>{min_lot_cost:,.2f}</code> บ.)\n"
+                    )
 
                 # ตรวจสอบว่ามีคำสั่งซื้อของวันนี้ หรือรอคิวอยู่ในตลาดแล้วหรือไม่
                 cur.execute("""
@@ -492,6 +542,7 @@ async def scan_and_notify(
                     f"• สัญญาณเทคนิค: {html.escape(str(sig['reason'] or ''))}"
                     f"{ai_snippet}"
                     f"{owned_note}"
+                    f"{budget_note}"
                     f"{queued_note}"
                     f"{pending_note}\n\n"
                     + ("<i>กดปุ่ม ➖ / ➕ เพื่อปรับจำนวนหุ้นก่อนกด Approve</i>" if not pending_order else "<i>หุ้นนี้มีคำสั่งซื้อในระบบแล้ว</i>")
@@ -511,9 +562,14 @@ async def scan_and_notify(
 
             # ส่งข้อความสรุปปิดท้ายรอบการสแกน
             sym_tag = f" (เฉพาะหุ้น {len(signals)} ตัวที่เลือก)" if target_symbols else ""
+            skip_summary_line = (
+                f"• ข้ามหุ้นที่เงินไม่พอซื้อขั้นต่ำ {min_lot_size} หุ้น: <code>{len(skipped_unaffordable)}</code> ตัว\n"
+                if skipped_unaffordable else ""
+            )
             summary_msg = (
                 f"🏁 <b>การสแกนเสร็จสิ้น{sym_tag}</b>\n"
                 f"• ตรวจพบสัญญาณซื้อทั้งหมด: <code>{len(signals)}</code> รายการ\n"
+                f"{skip_summary_line}"
                 f"<i>(สามารถกด Approve หรือปรับจำนวนหุ้นผ่านการ์ดด้านบน หรือพิมพ์ /port เพื่อดูยอดเงิน)</i>"
             )
             await bot.send_message(chat_id=target_chat, text=summary_msg, parse_mode="HTML")
