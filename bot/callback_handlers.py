@@ -47,7 +47,8 @@ def get_db_connection():
         port=os.getenv("posql_port", "5432"),
         dbname=os.getenv("posql_db", "stocks"),
         user=os.getenv("posql_user", "postgres"),
-        password=os.getenv("posql_password", "postgres")
+        password=os.getenv("posql_password", "postgres"),
+        options="-c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000"
     )
 
 async def show_ai_candidate_charts(update: Update, context: ContextTypes.DEFAULT_TYPE, mode: str = "all"):
@@ -836,7 +837,8 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
             sl = recalculate_stop_loss(price)
             await query.answer("⏳ กำลังตรวจสอบวงเงินและส่งคำสั่งซื้อ...")
 
-            exec_res = place_buy_order(
+            exec_res = await asyncio.to_thread(
+                place_buy_order,
                 signal_id=None,
                 symbol=sym,
                 volume=shares,
@@ -935,7 +937,8 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
             except Exception:
                 pass
 
-            exec_res = place_sell_order(
+            exec_res = await asyncio.to_thread(
+                place_sell_order,
                 symbol=sym,
                 volume=shares,
                 exit_price=price,
@@ -1106,8 +1109,12 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                     await query.answer(f"⚠️ มีคำสั่งซื้อ {sym} ค้างรอในตลาดแล้ว (#{pending_buy['broker_order_no']})", show_alert=True)
                     return
 
-                # ส่งคำสั่งผ่าน Order Manager (Dry-run หรือ Real Trade ตาม Config)
-                exec_result = place_buy_order(
+                # ปิด Transaction ก่อนเรียก place_buy_order เพื่อไม่ให้ถือ Lock ค้างข้าม Connection จนเกิด Deadlock
+                conn.commit()
+
+                # ส่งคำสั่งผ่าน Order Manager (Dry-run หรือ Real Trade ตาม Config) แบบไม่บล็อก Event Loop
+                exec_result = await asyncio.to_thread(
+                    place_buy_order,
                     signal_id=signal_id,
                     symbol=sym,
                     volume=final_shares,

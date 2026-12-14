@@ -62,7 +62,8 @@ def get_db_connection():
         port=os.getenv("posql_port", "5432"),
         dbname=os.getenv("posql_db", "stocks"),
         user=os.getenv("posql_user", "postgres"),
-        password=os.getenv("posql_password", "postgres")
+        password=os.getenv("posql_password", "postgres"),
+        options="-c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000"
     )
 
 
@@ -113,7 +114,7 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
     if is_fixed_price is None:
         is_fixed_price = (signal_id is None and target_price is not None and float(target_price) > 0)
 
-    conn = get_db_connection()
+    conn = None
     try:
         acc_no = get_account_no()
         pin_to_use = get_pin()
@@ -163,7 +164,10 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
         # 3. ดึงยอดเงินสด (Line Available) สดๆ จาก Settrade
         acc_info = equity.get_account_info()
         line_available = float(acc_info.get("lineAvailable", 0.0))
-        uport_info.save_account_info(acc_no, acc_info)  # บันทึกลงตารางทันที
+        try:
+            uport_info.save_account_info(acc_no, acc_info, allow_ddl=False)  # บันทึกลงตารางทันที (งด DDL เพื่อเลี่ยง Lock)
+        except Exception as a_err:
+            print(f"[SETTRADE BUY ACCOUNT SYNC WARNING] {a_err}")
 
         # 4. Pre-flight Check เงินคงเหลือ vs ยอดซื้อ (รวม Buffer ค่าคอม 0.25%)
         estimated_cost = round(volume * buy_price * 1.0025, 2)
@@ -196,6 +200,7 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
 
         broker_order_no = str(res.get("orderNo", ""))
 
+        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
              # บันทึกลง bot_orders เป็น SENT รอผลจาก sync_order_status
             cur.execute("""
@@ -232,7 +237,7 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
             # ซิงค์ยอดเงินล่าสุดหลังส่งคำสั่งซื้อสำเร็จ เพื่ออัปเดต Line Available ใน account_info_history ทันที
             try:
                 post_acc_info = equity.get_account_info()
-                uport_info.save_account_info(acc_no, post_acc_info)
+                uport_info.save_account_info(acc_no, post_acc_info, allow_ddl=False)
                 print(f"[SETTRADE BUY] อัปเดตยอดเงินคงเหลือล่าสุดหลังสั่งซื้อสำเร็จ (Line: {float(post_acc_info.get('lineAvailable', 0)):,.2f} THB)")
             except Exception as a_err:
                 print(f"[SETTRADE BUY ACCOUNT SYNC WARNING] {a_err}")
@@ -247,11 +252,13 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
         }
 
     except Exception as e:
-        conn.rollback()
+        if conn is not None:
+            conn.rollback()
         print(f"[SETTRADE BUY ERROR] {e}")
         return {"success": False, "error": str(e)}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 def execute_real_sell(symbol: str, volume: int, exit_price: float, exit_reason: str, profit_ticks: int = None) -> dict:
     """ส่งคำสั่งขายจริงผ่าน Settrade Open API"""
@@ -270,7 +277,7 @@ def execute_real_sell(symbol: str, volume: int, exit_price: float, exit_reason: 
         print(f"[SETTRADE SELL REJECTED] {err_msg}")
         return {"success": False, "error": err_msg}
 
-    conn = get_db_connection()
+    conn = None
     try:
         investor = Investor(**cfg.args_Investor)
         equity = investor.Equity(account_no=acc_no)
@@ -308,6 +315,7 @@ def execute_real_sell(symbol: str, volume: int, exit_price: float, exit_reason: 
         broker_order_no = str(res.get("orderNo", ""))
 
         # 4. บันทึกลง bot_orders และ bot_active_positions
+        conn = get_db_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
                 INSERT INTO public.bot_orders (
@@ -368,11 +376,13 @@ def execute_real_sell(symbol: str, volume: int, exit_price: float, exit_reason: 
 
             return {"success": True, "order_id": order_id, "broker_order_no": broker_order_no, "status": "SENT", "sell_price": final_sell_price}
     except Exception as e:
-        conn.rollback()
+        if conn is not None:
+            conn.rollback()
         print(f"[SETTRADE SELL ERROR] {e}")
         return {"success": False, "error": str(e)}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 def cancel_real_order(broker_order_no: str) -> dict:
     """ส่งคำสั่งยกเลิก Order จริงผ่าน Settrade Open API"""

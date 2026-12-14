@@ -33,7 +33,8 @@ def get_db_connection():
         port=os.getenv("posql_port", "5432"),
         dbname=os.getenv("posql_db", "stocks"),
         user=os.getenv("posql_user", "postgres"),
-        password=os.getenv("posql_password", "postgres")
+        password=os.getenv("posql_password", "postgres"),
+        options="-c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000"
     )
 
 def load_config():

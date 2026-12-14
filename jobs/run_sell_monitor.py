@@ -158,6 +158,9 @@ async def check_and_execute_sells(ignore_market_hours: bool = False):
 
                 # 3. กรณีเปิดสวิตช์: ดำเนินการส่งคำสั่งขายจริงหรือจำลอง
 
+                # ปิด Transaction ก่อนเรียก place_sell_order เพื่อไม่ให้ถือ Lock ค้างข้าม Connection
+                conn.commit()
+
                 # สั่งขายทันทีผ่าน Order Manager
                 res = place_sell_order(
                     symbol=sym,

@@ -57,7 +57,8 @@ def get_db_connection():
         port=os.getenv("posql_port", "5432"),
         dbname=os.getenv("posql_db", "stocks"),
         user=os.getenv("posql_user", "postgres"),
-        password=os.getenv("posql_password", "postgres")
+        password=os.getenv("posql_password", "postgres"),
+        options="-c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000"
     )
 
 def build_manual_buy_keyboard(symbol: str, shares: int, price: float):
@@ -845,7 +846,7 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     order_target = context.args[0].strip()
     await update.message.reply_text(f"⏳ กำลังดำเนินการยกเลิกคำสั่ง {order_target}...")
 
-    res = cancel_order(order_target)
+    res = await asyncio.to_thread(cancel_order, order_target)
     if res.get("success"):
         note = "\n<i>(ตรวจพบว่าคำสั่งนี้ถูกยกเลิกผ่าน Streaming/โบรกเกอร์ แล้ว ระบบได้อัปเดตสถานะเป็น CANCELLED เรียบร้อย)</i>" if res.get("already_cancelled") else ""
         await update.message.reply_text(
@@ -1580,21 +1581,21 @@ async def cmd_close_pos(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM public.bot_active_positions WHERE symbol = %s AND status = 'OPEN';", (sym,))
             pos = cur.fetchone()
-
-            if not pos:
-                await update.message.reply_text(f"⚠️ ไม่พบหุ้น <b>{sym}</b> ในสถานะที่บอทดูแล", parse_mode="HTML")
-                return
-
-            vol = int(pos["current_volume"])
-            exit_p = float(pos["entry_price"])  # ใช้ราคาอ้างอิงล่าสุด
-
-        res = place_sell_order(symbol=sym, volume=vol, exit_price=exit_p, exit_reason="MANUAL_TELEGRAM_CLOSE")
-        if res.get("success"):
-            await update.message.reply_text(f"✅ สั่งปิดสถานะ <b>{sym}</b> จำนวน {vol:,} หุ้น เรียบร้อยแล้ว", parse_mode="HTML")
-        else:
-            await update.message.reply_text(f"❌ สั่งปิดสถานะล้มเหลว: {res.get('error')}")
     finally:
         conn.close()
+
+    if not pos:
+        await update.message.reply_text(f"⚠️ ไม่พบหุ้น <b>{sym}</b> ในสถานะที่บอทดูแล", parse_mode="HTML")
+        return
+
+    vol = int(pos["current_volume"])
+    exit_p = float(pos["entry_price"])  # ใช้ราคาอ้างอิงล่าสุด
+
+    res = await asyncio.to_thread(place_sell_order, symbol=sym, volume=vol, exit_price=exit_p, exit_reason="MANUAL_TELEGRAM_CLOSE")
+    if res.get("success"):
+        await update.message.reply_text(f"✅ สั่งปิดสถานะ <b>{sym}</b> จำนวน {vol:,} หุ้น เรียบร้อยแล้ว", parse_mode="HTML")
+    else:
+        await update.message.reply_text(f"❌ สั่งปิดสถานะล้มเหลว: {res.get('error')}")
 
 async def cmd_panic_close_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🚨 <b>กำลังสั่งขายฉุกเฉินทุกไม้ที่บอทดูแล...</b>", parse_mode="HTML")
@@ -1603,23 +1604,23 @@ async def cmd_panic_close_all(update: Update, context: ContextTypes.DEFAULT_TYPE
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM public.bot_active_positions WHERE status = 'OPEN';")
             positions = cur.fetchall()
-
-            if not positions:
-                await update.message.reply_text("ไม่มีไม้ที่ต้องปิดสถานะ")
-                return
-
-            closed_count = 0
-            for pos in positions:
-                sym = pos["symbol"]
-                vol = int(pos["current_volume"])
-                exit_p = float(pos["entry_price"])
-                res = place_sell_order(symbol=sym, volume=vol, exit_price=exit_p, exit_reason="PANIC_CIRCUIT_BREAKER")
-                if res.get("success"):
-                    closed_count += 1
-
-            await update.message.reply_text(f"🛑 <b>Panic Close สำเร็จ:</b> สั่งปิดไปทั้งหมด {closed_count}/{len(positions)} รายการ", parse_mode="HTML")
     finally:
         conn.close()
+
+    if not positions:
+        await update.message.reply_text("ไม่มีไม้ที่ต้องปิดสถานะ")
+        return
+
+    closed_count = 0
+    for pos in positions:
+        sym = pos["symbol"]
+        vol = int(pos["current_volume"])
+        exit_p = float(pos["entry_price"])
+        res = await asyncio.to_thread(place_sell_order, symbol=sym, volume=vol, exit_price=exit_p, exit_reason="PANIC_CIRCUIT_BREAKER")
+        if res.get("success"):
+            closed_count += 1
+
+    await update.message.reply_text(f"🛑 <b>Panic Close สำเร็จ:</b> สั่งปิดไปทั้งหมด {closed_count}/{len(positions)} รายการ", parse_mode="HTML")
 
 
 async def cmd_sell_monitor(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2409,7 +2410,7 @@ def main():
     app.add_handler(CallbackQueryHandler(handle_signal_callback)) # ดักฟังปุ่ม Inline Keyboard ของสัญญาณซื้อ
 
     print("🚀 Telegram Bot Service is running with Safety Controls...")
-    app.run_polling()
+    app.run_polling(bootstrap_retries=-1)
 
 if __name__ == "__main__":
     main()

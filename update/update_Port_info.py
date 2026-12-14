@@ -30,21 +30,29 @@ def camel_to_snake(name: str) -> str:
     s = re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
     return s.replace("__", "_")
 
-def ensure_table_columns(cur, table_name: str, data: dict):
-    """ตรวจสอบและเพิ่มคอลัมน์ใหม่เข้า Table อัตโนมัติ หาก API ส่ง field ที่ยังไม่มีมา"""
+def ensure_table_columns(cur, table_name: str, data: dict, allow_ddl: bool = True) -> dict:
+    """ตรวจสอบและเพิ่มคอลัมน์ใหม่เข้า Table อัตโนมัติ (หรือกรองเฉพาะคอลัมน์ที่มีอยู่เมื่อ allow_ddl=False)"""
     cur.execute(
         """
         SELECT column_name 
         FROM information_schema.columns 
-        WHERE table_name = %s;
+        WHERE table_schema = 'public' AND table_name = %s;
     """,
         (table_name,),
     )
     existing_cols = {row[0] for row in cur.fetchall()}
 
-    for col, val in data.items():
-        if col not in existing_cols:
-            # อนุมาน Data Type เบื้องต้น
+    if not allow_ddl:
+        skipped = [col for col in data if col not in existing_cols]
+        if skipped:
+            print(f"[ACCOUNT INFO WARNING] ข้ามคอลัมน์ใหม่ {skipped} เพื่อเลี่ยง ALTER TABLE ระหว่างส่งคำสั่งซื้อขาย")
+        return {col: val for col, val in data.items() if col in existing_cols}
+
+    missing_cols = [col for col in data if col not in existing_cols]
+    if missing_cols:
+        cur.execute("SET LOCAL lock_timeout = '5000ms';")
+        for col in missing_cols:
+            val = data[col]
             if isinstance(val, bool):
                 col_type = "BOOLEAN"
             elif isinstance(val, (int, float)):
@@ -63,23 +71,28 @@ def ensure_table_columns(cur, table_name: str, data: dict):
             )
             existing_cols.add(col)
 
+    return data
+
 def init_db(conn):
-    """สร้างตารางเฉพาะฟิลด์หลักที่จำเป็น ส่วนฟิลด์ข้อมูลจะให้ ensure_table_columns สร้างตามจริง"""
-    create_table_query = """
-    CREATE TABLE IF NOT EXISTS account_info_history (
-        id SERIAL PRIMARY KEY,
-        account_no VARCHAR(50) NOT NULL,
-        is_disabled BOOLEAN NOT NULL DEFAULT FALSE,
-        import_date TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE INDEX IF NOT EXISTS idx_account_active ON account_info_history(account_no, is_disabled);
-    """
+    """สร้างตารางเฉพาะเมื่อยังไม่มีตาราง เพื่อเลี่ยงการขอ Lock ซ้ำซ้อนระหว่างรันงาน"""
     with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.account_info_history');")
+        if cur.fetchone()[0] is not None:
+            return
+        create_table_query = """
+        CREATE TABLE IF NOT EXISTS account_info_history (
+            id SERIAL PRIMARY KEY,
+            account_no VARCHAR(50) NOT NULL,
+            is_disabled BOOLEAN NOT NULL DEFAULT FALSE,
+            import_date TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_account_active ON account_info_history(account_no, is_disabled);
+        """
         cur.execute(create_table_query)
     conn.commit()
 
 
-def save_account_info(account_no: str, raw_info: dict):
+def save_account_info(account_no: str, raw_info: dict, allow_ddl: bool = True):
     data = {camel_to_snake(k): v for k, v in raw_info.items()}
     data["account_no"] = account_no
     data["is_disabled"] = False
@@ -87,8 +100,9 @@ def save_account_info(account_no: str, raw_info: dict):
 
     with psycopg2.connect(PG_CONN_STR) as conn:
         with conn.cursor() as cur:
-            # 1. ตรวจสอบและเพิ่มคอลัมน์ใหม่อัตโนมัติ (เช่น initial_credit_limit)
-            ensure_table_columns(cur, "account_info_history", data)
+            cur.execute("SET LOCAL lock_timeout = '5000ms';")
+            # 1. ตรวจสอบและเพิ่มคอลัมน์ใหม่อัตโนมัติ (หรือกรองเฉพาะคอลัมน์ที่มีอยู่หาก allow_ddl=False)
+            filtered_data = ensure_table_columns(cur, "account_info_history", data, allow_ddl=allow_ddl)
 
             # 2. ปิดการใช้งานข้อมูลเดิม (Soft-delete / Mark disabled)
             cur.execute(
@@ -101,8 +115,8 @@ def save_account_info(account_no: str, raw_info: dict):
             )
 
             # 3. Insert ข้อมูลชุดล่าสุด
-            columns = list(data.keys())
-            values = [data[col] for col in columns]
+            columns = list(filtered_data.keys())
+            values = [filtered_data[col] for col in columns]
 
             insert_query = sql.SQL(
                 "INSERT INTO account_info_history ({fields}) VALUES ({placeholders})"
