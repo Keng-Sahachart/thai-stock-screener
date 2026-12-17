@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="th" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thai Stock Screener — ระบบสแกนและวิเคราะห์หุ้นขาขึ้น</title>
+
+  <!-- Google Fonts: Noto Sans Thai + Inter + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans Thai', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            base: '#0b1120',
+            surface: '#0f172a',
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- TradingView Lightweight Charts v4.2.1 -->
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="bg-[#0b1120] text-slate-200 min-h-screen flex flex-col">
+
+  <!-- Top Header -->
+  <header class="sticky top-0 z-30 bg-[#0b1120]/90 backdrop-blur-md border-b border-slate-800">
+    <div class="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <!-- Brand -->
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+          <i data-lucide="trending-up" class="w-5 h-5 text-emerald-400"></i>
+        </div>
+        <div class="truncate">
+          <h1 class="text-base sm:text-lg font-bold text-white tracking-tight leading-tight">Thai Stock Screener</h1>
+          <p class="text-[11px] sm:text-xs text-slate-400 truncate">ระบบสแกนและวิเคราะห์หุ้นขาขึ้น</p>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <nav class="hidden md:flex items-center gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-slate-800">
+        <button data-tab="screener" class="nav-tab nav-tab-active px-3.5 py-1.5 rounded-lg text-sm font-medium border border-transparent flex items-center gap-2 transition">
+          <i data-lucide="radar" class="w-4 h-4"></i>
+          <span>Screener</span>
+        </button>
+        <button data-tab="portfolio" class="nav-tab px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-400 hover:text-slate-200 border border-transparent flex items-center gap-2 transition">
+          <i data-lucide="briefcase" class="w-4 h-4"></i>
+          <span>Portfolio &amp; Queue</span>
+        </button>
+        <button data-tab="ai-radar" class="nav-tab px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-400 hover:text-slate-200 border border-transparent flex items-center gap-2 transition">
+          <i data-lucide="sparkles" class="w-4 h-4"></i>
+          <span>AI Radar</span>
+        </button>
+      </nav>
+
+      <!-- Right Controls: Date Selector + Refresh -->
+      <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5">
+          <i data-lucide="calendar" class="w-3.5 h-3.5 text-slate-400"></i>
+          <select id="tradeDateSelect" aria-label="Trade Date" class="bg-transparent text-xs sm:text-sm font-mono-num text-slate-200 focus:outline-none cursor-pointer">
+            <option value="">Loading...</option>
+          </select>
+        </div>
+        <button id="refreshBtn" title="รีเฟรชข้อมูล" class="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition">
+          <i id="refreshIcon" data-lucide="refresh-cw" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Navigation Tabs -->
+    <div class="flex md:hidden border-t border-slate-800/80 px-3 py-1.5 gap-1.5 bg-[#0b1120]">
+      <button data-tab="screener" class="nav-tab nav-tab-active flex-1 py-1.5 rounded-lg text-xs font-medium border border-transparent flex items-center justify-center gap-1.5">
+        <i data-lucide="radar" class="w-3.5 h-3.5"></i><span>Screener</span>
+      </button>
+      <button data-tab="portfolio" class="nav-tab flex-1 py-1.5 rounded-lg text-xs font-medium text-slate-400 border border-transparent flex items-center justify-center gap-1.5">
+        <i data-lucide="briefcase" class="w-3.5 h-3.5"></i><span>Portfolio</span>
+      </button>
+      <button data-tab="ai-radar" class="nav-tab flex-1 py-1.5 rounded-lg text-xs font-medium text-slate-400 border border-transparent flex items-center justify-center gap-1.5">
+        <i data-lucide="sparkles" class="w-3.5 h-3.5"></i><span>AI Radar</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+
+    <!-- ==================== TAB 1: SCREENER ==================== -->
+    <section id="tab-screener" class="space-y-4">
+
+      <!-- KPI & Market Breadth Cards -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <!-- Total Stocks + Breadth Bar -->
+        <div class="col-span-2 sm:col-span-3 lg:col-span-2 bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-slate-400">Market Breadth (<span id="kpi-total" class="text-slate-200 font-mono-num">—</span> ตัว)</span>
+            <span id="kpi-date-badge" class="text-[11px] font-mono-num text-slate-400 bg-slate-800/80 px-2 py-0.5 rounded">—</span>
+          </div>
+          <!-- 3-Segment Breadth Bar -->
+          <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden flex my-2.5">
+            <div id="breadth-bar-up" class="bg-emerald-500 h-full transition-all duration-300" style="width: 0%"></div>
+            <div id="breadth-bar-side" class="bg-amber-500 h-full transition-all duration-300" style="width: 0%"></div>
+            <div id="breadth-bar-down" class="bg-rose-500 h-full transition-all duration-300" style="width: 0%"></div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] font-mono-num">
+            <span class="text-emerald-400">Up: <strong id="kpi-up-mini">—</strong></span>
+            <span class="text-amber-400">Side: <strong id="kpi-side-mini">—</strong></span>
+            <span class="text-rose-400">Down: <strong id="kpi-down-mini">—</strong></span>
+          </div>
+        </div>
+
+        <!-- Uptrend KPI -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+          <div class="flex items-center justify-between text-xs text-slate-400">
+            <span>Uptrend</span>
+            <i data-lucide="trending-up" class="w-4 h-4 text-emerald-400"></i>
+          </div>
+          <div class="mt-2 flex items-baseline gap-2">
+            <span id="kpi-uptrend" class="text-2xl font-bold font-mono-num text-emerald-400">—</span>
+            <span id="kpi-uptrend-pct" class="text-xs font-mono-num text-emerald-400/80">—%</span>
+          </div>
+        </div>
+
+        <!-- Strong Buy Zone KPI -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+          <div class="flex items-center justify-between text-xs text-slate-400">
+            <span>Strong Buy Zone</span>
+            <i data-lucide="crosshair" class="w-4 h-4 text-teal-400"></i>
+          </div>
+          <div class="mt-2 flex items-baseline gap-2">
+            <span id="kpi-strong-buy" class="text-2xl font-bold font-mono-num text-white">—</span>
+            <span class="text-[11px] text-slate-400">หุ้น</span>
+          </div>
+        </div>
+
+        <!-- Explosive Vol Surge KPI -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+          <div class="flex items-center justify-between text-xs text-slate-400">
+            <span>Explosive Vol Surge</span>
+            <i data-lucide="flame" class="w-4 h-4 text-orange-400"></i>
+          </div>
+          <div class="mt-2 flex items-baseline gap-2">
+            <span id="kpi-vol-surge" class="text-2xl font-bold font-mono-num text-orange-400">—</span>
+            <span class="text-[11px] text-slate-400">หุ้น</span>
+          </div>
+        </div>
+
+        <!-- Bot Buy Picks KPI -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+          <div class="flex items-center justify-between text-xs text-slate-400">
+            <span>Bot Buy Picks</span>
+            <i data-lucide="bot" class="w-4 h-4 text-amber-400"></i>
+          </div>
+          <div class="mt-2 flex items-baseline gap-2">
+            <span id="kpi-bot-picks" class="text-2xl font-bold font-mono-num text-amber-400">—</span>
+            <span class="text-[11px] text-slate-400">ตัว</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top 5 Movers Chips -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div class="bg-slate-900/70 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+          <span class="text-xs font-semibold text-orange-400 flex items-center gap-1.5 shrink-0">
+            <i data-lucide="zap" class="w-3.5 h-3.5"></i> Top Vol Surge:
+          </span>
+          <div id="top-vol-surge-chips" class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs text-slate-500">กำลังโหลด...</span>
+          </div>
+        </div>
+        <div class="bg-slate-900/70 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+          <span class="text-xs font-semibold text-emerald-400 flex items-center gap-1.5 shrink-0">
+            <i data-lucide="activity" class="w-3.5 h-3.5"></i> Top MACD Accel:
+          </span>
+          <div id="top-macd-accel-chips" class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs text-slate-500">กำลังโหลด...</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Presets Bar -->
+      <div id="preset-bar" class="flex flex-wrap items-center gap-2">
+        <button data-preset="uptrend" class="preset-btn preset-pill-active px-3 py-1.5 rounded-full text-xs border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 flex items-center gap-1.5 transition">
+          <span>All Uptrend</span>
+          <span id="preset-count-uptrend" class="preset-count px-1.5 py-0.5 rounded-full text-[10px] font-mono-num bg-slate-800 text-slate-300">0</span>
+        </button>
+        <button data-preset="bot" class="preset-btn px-3 py-1.5 rounded-full text-xs border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 flex items-center gap-1.5 transition">
+          <i data-lucide="bot" class="w-3.5 h-3.5 text-amber-400"></i>
+          <span>Bot Buy Picks</span>
+          <span id="preset-count-bot" class="preset-count px-1.5 py-0.5 rounded-full text-[10px] font-mono-num bg-slate-800 text-slate-300">0</span>
+        </button>
+        <button data-preset="strong_buy_vol" class="preset-btn px-3 py-1.5 rounded-full text-xs border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 flex items-center gap-1.5 transition">
+          <span>Strong Buy + Vol Surge</span>
+          <span id="preset-count-strong_buy_vol" class="preset-count px-1.5 py-0.5 rounded-full text-[10px] font-mono-num bg-slate-800 text-slate-300">0</span>
+        </button>
+        <button data-preset="ai_top" class="preset-btn px-3 py-1.5 rounded-full text-xs border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 flex items-center gap-1.5 transition">
+          <i data-lucide="sparkles" class="w-3.5 h-3.5 text-purple-400"></i>
+          <span>AI Top Picks</span>
+          <span id="preset-count-ai_top" class="preset-count px-1.5 py-0.5 rounded-full text-[10px] font-mono-num bg-slate-800 text-slate-300">0</span>
+        </button>
+        <button data-preset="watchlist" class="preset-btn px-3 py-1.5 rounded-full text-xs border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 flex items-center gap-1.5 transition">
+          <i data-lucide="star" class="w-3.5 h-3.5 text-amber-400"></i>
+          <span>Watchlist</span>
+          <span id="preset-count-watchlist" class="preset-count px-1.5 py-0.5 rounded-full text-[10px] font-mono-num bg-slate-800 text-slate-300">0</span>
+        </button>
+        <button data-preset="all" class="preset-btn px-3 py-1.5 rounded-full text-xs border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 flex items-center gap-1.5 transition">
+          <span>All Stocks</span>
+          <span id="preset-count-all" class="preset-count px-1.5 py-0.5 rounded-full text-[10px] font-mono-num bg-slate-800 text-slate-300">0</span>
+        </button>
+      </div>
+
+      <!-- Filter Panel -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 space-y-3">
+        <!-- Primary Row -->
+        <div class="flex flex-wrap items-center gap-2.5">
+          <!-- Search -->
+          <div class="relative flex-1 min-w-[200px]">
+            <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+            <input id="filter-search" type="text" placeholder="ค้นหา Symbol หรือชื่อหุ้น..." class="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-200 placeholder-slate-500 focus:outline-none" />
+          </div>
+
+          <!-- Sector -->
+          <select id="filter-sector" class="bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-lg px-3 py-1.5 text-sm text-slate-200 focus:outline-none min-w-[150px]">
+            <option value="">ทุก Sector</option>
+          </select>
+
+          <!-- Min Turnover MB -->
+          <div class="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <span class="text-xs text-slate-400 whitespace-nowrap">Turnover ≥</span>
+            <input id="filter-min-turnover" type="number" step="0.5" min="0" placeholder="3" class="w-14 bg-transparent text-sm font-mono-num text-slate-200 focus:outline-none" />
+            <span class="text-xs text-slate-500">MB</span>
+          </div>
+
+          <!-- RSI14 Min/Max -->
+          <div class="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <span class="text-xs text-slate-400">RSI</span>
+            <input id="filter-rsi-min" type="number" min="0" max="100" placeholder="Min" class="w-11 bg-transparent text-sm font-mono-num text-slate-200 focus:outline-none text-center" />
+            <span class="text-slate-600">-</span>
+            <input id="filter-rsi-max" type="number" min="0" max="100" placeholder="Max" class="w-11 bg-transparent text-sm font-mono-num text-slate-200 focus:outline-none text-center" />
+          </div>
+
+          <!-- Checkboxes -->
+          <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none px-1">
+            <input id="filter-hide-excluded" type="checkbox" checked class="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0" />
+            <span>ซ่อน Excluded</span>
+          </label>
+          <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none px-1">
+            <input id="filter-equity-only" type="checkbox" class="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0" />
+            <span>เฉพาะ EQUITY</span>
+          </label>
+
+          <!-- Action Buttons -->
+          <div class="flex items-center gap-1.5 ml-auto">
+            <button id="toggle-advanced-btn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+              <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>
+              <span>ตัวกรองขั้นสูง</span>
+            </button>
+            <button id="save-custom-preset-btn" title="บันทึกตัวกรองปัจจุบัน" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-amber-300 flex items-center gap-1 transition">
+              <i data-lucide="bookmark-plus" class="w-3.5 h-3.5"></i>
+              <span class="hidden sm:inline">บันทึกสูตร</span>
+            </button>
+            <button id="load-custom-preset-btn" title="โหลดตัวกรองที่บันทึกไว้" class="hidden px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-xs font-medium text-amber-300 flex items-center gap-1 transition">
+              <i data-lucide="bookmark-check" class="w-3.5 h-3.5"></i>
+              <span>สูตรของฉัน</span>
+            </button>
+            <button id="reset-filters-btn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 flex items-center gap-1 transition">
+              <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+              <span>ล้าง</span>
+            </button>
+            <button id="export-csv-btn" class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-400 flex items-center gap-1 transition">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              <span>CSV</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced Row -->
+        <div id="advanced-filters-panel" class="hidden pt-3 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Trend Status</label>
+            <select id="filter-trend" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+              <option value="">ทั้งหมด</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Market Zone</label>
+            <select id="filter-zone" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+              <option value="">ทั้งหมด</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Signal Validation</label>
+            <select id="filter-signal" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+              <option value="">ทั้งหมด</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Dual MACD Confluence</label>
+            <select id="filter-dual-macd" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+              <option value="">ทั้งหมด</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">ราคา (Min - Max)</label>
+            <div class="flex items-center gap-1">
+              <input id="filter-price-min" type="number" step="0.1" min="0" placeholder="Min" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono-num text-slate-200 focus:outline-none" />
+              <input id="filter-price-max" type="number" step="0.1" min="0" placeholder="Max" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono-num text-slate-200 focus:outline-none" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Vol Surge ≥ / Days Cross ≤ / VI ≥</label>
+            <div class="flex items-center gap-1">
+              <input id="filter-vol-surge-min" type="number" step="0.1" min="0" placeholder="Vol≥" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono-num text-slate-200 focus:outline-none" />
+              <input id="filter-days-cross-max" type="number" min="0" placeholder="Day≤" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono-num text-slate-200 focus:outline-none" />
+              <input id="filter-min-vi" type="number" step="1" min="0" max="100" placeholder="VI≥" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono-num text-slate-200 focus:outline-none" />
+            </div>
+          </div>
+
+          <!-- EMA Alignment Checkboxes -->
+          <div class="col-span-2 sm:col-span-3 lg:col-span-6 flex flex-wrap items-center gap-4 pt-1">
+            <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input id="filter-above-ema20" type="checkbox" class="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0" />
+              <span>Close &gt; EMA20</span>
+            </label>
+            <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input id="filter-ema20-50" type="checkbox" class="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0" />
+              <span>EMA20 &gt; EMA50</span>
+            </label>
+            <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input id="filter-ema50-200" type="checkbox" class="rounded bg-slate-950 border-slate-700 text-emerald-500 focus:ring-0" />
+              <span>EMA50 &gt; EMA200</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Result Count Bar -->
+      <div class="flex items-center justify-between text-xs text-slate-400 px-1">
+        <span id="screener-result-count">กำลังโหลดข้อมูล...</span>
+        <span class="hidden sm:inline text-slate-500">คลิกที่แถวเพื่อเปิดกราฟและแผนการเทรด • คลิกหัวตารางเพื่อเรียงลำดับ</span>
+      </div>
+
+      <!-- Screener Data Table -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+        <div class="overflow-x-auto max-h-[65vh]">
+          <table class="screener-table w-full text-left border-collapse whitespace-nowrap">
+            <thead>
+              <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-2.5 text-center w-9">★</th>
+                <th data-sort="symbol" class="sort-th py-2.5 px-3 cursor-pointer hover:text-white">Symbol <span class="sort-icon"></span></th>
+                <th data-sort="close" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">Close <span class="sort-icon"></span></th>
+                <th data-sort="chg_pct" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">%Chg <span class="sort-icon"></span></th>
+                <th data-sort="turnover_mb" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">Turnover (MB) <span class="sort-icon"></span></th>
+                <th data-sort="vol_surge_ratio" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">Vol Surge <span class="sort-icon"></span></th>
+                <th data-sort="trend_status" class="sort-th py-2.5 px-3 cursor-pointer hover:text-white">Trend / EMA <span class="sort-icon"></span></th>
+                <th data-sort="rsi14" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">RSI14 <span class="sort-icon"></span></th>
+                <th data-sort="macd_12_26_9_hist_accel_pct" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">MACD Accel% <span class="sort-icon"></span></th>
+                <th data-sort="market_zone" class="sort-th py-2.5 px-3 cursor-pointer hover:text-white">Market Zone <span class="sort-icon"></span></th>
+                <th data-sort="signal_validation_status" class="sort-th py-2.5 px-3 cursor-pointer hover:text-white">Signal Status <span class="sort-icon"></span></th>
+                <th data-sort="days_since_signal_cross" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">Days Cross <span class="sort-icon"></span></th>
+                <th data-sort="value_score" class="sort-th py-2.5 px-3 text-right cursor-pointer hover:text-white">VI Score <span class="sort-icon"></span></th>
+                <th data-sort="ai_confidence" class="sort-th py-2.5 px-3 cursor-pointer hover:text-white">AI Verdict <span class="sort-icon"></span></th>
+              </tr>
+            </thead>
+            <tbody id="screener-tbody" class="divide-y divide-slate-800/70 text-xs sm:text-sm">
+              <tr><td colspan="14" class="py-12 text-center text-slate-500">กำลังโหลดข้อมูลหุ้น...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div id="screener-empty-state" class="hidden py-14 text-center space-y-2">
+          <i data-lucide="search-x" class="w-10 h-10 text-slate-600 mx-auto"></i>
+          <p class="text-sm font-medium text-slate-300">ไม่พบหุ้นที่ตรงกับเงื่อนไขตัวกรอง</p>
+          <p class="text-xs text-slate-500">ลองปรับลดเงื่อนไข หรือกด "ล้าง" เพื่อดูหุ้นทั้งหมดใน Preset นี้</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: PORTFOLIO & QUEUE ==================== -->
+    <section id="tab-portfolio" class="hidden space-y-5">
+      <!-- KPI Summary -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">จำนวนหุ้นในพอร์ต</span>
+          <div id="port-kpi-holdings" class="mt-1.5 text-2xl font-bold font-mono-num text-white">—</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">บอทดูแล (Bot Managed)</span>
+          <div id="port-kpi-bot" class="mt-1.5 text-2xl font-bold font-mono-num text-amber-400">—</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">มูลค่าตลาดรวม (THB)</span>
+          <div id="port-kpi-value" class="mt-1.5 text-2xl font-bold font-mono-num text-white">—</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">ต้นทุนรวม (THB)</span>
+          <div id="port-kpi-cost" class="mt-1.5 text-2xl font-bold font-mono-num text-slate-300">—</div>
+        </div>
+        <div class="col-span-2 sm:col-span-1 bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">กำไร/ขาดทุนรวม</span>
+          <div id="port-kpi-profit" class="mt-1.5 text-2xl font-bold font-mono-num">—</div>
+        </div>
+      </div>
+
+      <!-- Portfolio Holdings Table -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white flex items-center gap-2">
+            <i data-lucide="briefcase" class="w-4 h-4 text-emerald-400"></i>
+            <span>Portfolio Holdings (v_portfolio_with_signals)</span>
+          </h2>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="screener-table w-full text-left border-collapse whitespace-nowrap text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">Symbol</th>
+                <th class="py-2.5 px-3 text-right">Volume</th>
+                <th class="py-2.5 px-3 text-right">Avg Price</th>
+                <th class="py-2.5 px-3 text-right">Market Price</th>
+                <th class="py-2.5 px-3 text-right">Profit (THB)</th>
+                <th class="py-2.5 px-3 text-right">%Profit</th>
+                <th class="py-2.5 px-3">Trend</th>
+                <th class="py-2.5 px-3">Signal</th>
+                <th class="py-2.5 px-3 text-right">Initial SL</th>
+                <th class="py-2.5 px-3 text-right">Trailing SL</th>
+                <th class="py-2.5 px-3 text-right">SL Buffer%</th>
+                <th class="py-2.5 px-3">Managed</th>
+              </tr>
+            </thead>
+            <tbody id="portfolio-tbody" class="divide-y divide-slate-800/70">
+              <tr><td colspan="12" class="py-10 text-center text-slate-500">กำลังโหลดข้อมูลพอร์ต...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Auto-Buy Queue Table -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white flex items-center gap-2">
+            <i data-lucide="list-ordered" class="w-4 h-4 text-amber-400"></i>
+            <span>Auto-Buy Queue</span>
+          </h2>
+          <span id="autobuy-total-badge" class="text-xs font-mono-num text-slate-400">0 รายการ</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="screener-table w-full text-left border-collapse whitespace-nowrap text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">Trade Date</th>
+                <th class="py-2.5 px-3">Symbol</th>
+                <th class="py-2.5 px-3">Source</th>
+                <th class="py-2.5 px-3 text-right">Shares</th>
+                <th class="py-2.5 px-3 text-right">Trigger Price</th>
+                <th class="py-2.5 px-3 text-right">Stop Loss</th>
+                <th class="py-2.5 px-3 text-right">Confidence</th>
+                <th class="py-2.5 px-3">VI Grade</th>
+                <th class="py-2.5 px-3">Status</th>
+                <th class="py-2.5 px-3">Execute After / Note</th>
+              </tr>
+            </thead>
+            <tbody id="autobuy-tbody" class="divide-y divide-slate-800/70">
+              <tr><td colspan="10" class="py-10 text-center text-slate-500">กำลังโหลด Auto-Buy Queue...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: AI RADAR ==================== -->
+    <section id="tab-ai-radar" class="hidden space-y-5">
+      <!-- Filter Controls -->
+      <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+        <div class="flex items-center gap-2">
+          <i data-lucide="sparkles" class="w-4 h-4 text-purple-400"></i>
+          <h2 class="text-sm font-semibold text-white">AI Evaluation Radar &amp; Forward Returns</h2>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs text-slate-400">ย้อนหลัง:</span>
+            <select id="ai-days-select" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+              <option value="14">14 วัน</option>
+              <option value="30" selected>30 วัน</option>
+              <option value="60">60 วัน</option>
+              <option value="90">90 วัน</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs text-slate-400">Decision:</span>
+            <select id="ai-decision-select" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+              <option value="ALL">ALL</option>
+              <option value="BUY">BUY</option>
+              <option value="HOLD">HOLD</option>
+              <option value="SELL">SELL</option>
+              <option value="SKIP">SKIP</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Win-Rate KPI Cards -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">Total Evaluations</span>
+          <div id="ai-kpi-total" class="mt-1.5 text-2xl font-bold font-mono-num text-white">—</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">BUY Signals</span>
+          <div id="ai-kpi-buy" class="mt-1.5 text-2xl font-bold font-mono-num text-emerald-400">—</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">+5D Win Rate (Avg Return)</span>
+          <div id="ai-kpi-5d" class="mt-1.5 text-xl font-bold font-mono-num text-white">—</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">+10D Win Rate (Avg Return)</span>
+          <div id="ai-kpi-10d" class="mt-1.5 text-xl font-bold font-mono-num text-white">—</div>
+        </div>
+      </div>
+
+      <!-- AI History Table -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+        <div class="overflow-x-auto max-h-[65vh]">
+          <table class="screener-table w-full text-left border-collapse whitespace-nowrap text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">Date</th>
+                <th class="py-2.5 px-3">Symbol</th>
+                <th class="py-2.5 px-3">Decision</th>
+                <th class="py-2.5 px-3 text-right">Conf%</th>
+                <th class="py-2.5 px-3">VI Grade</th>
+                <th class="py-2.5 px-3">Momentum</th>
+                <th class="py-2.5 px-3 text-right">Entry Close</th>
+                <th class="py-2.5 px-3 text-right">+3D%</th>
+                <th class="py-2.5 px-3 text-right">+5D%</th>
+                <th class="py-2.5 px-3 text-right">+10D%</th>
+                <th class="py-2.5 px-3">Verdict</th>
+              </tr>
+            </thead>
+            <tbody id="ai-history-tbody" class="divide-y divide-slate-800/70">
+              <tr><td colspan="11" class="py-10 text-center text-slate-500">กำลังโหลดประวัติ AI...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== SLIDE-OVER STOCK DETAIL DRAWER ==================== -->
+  <div id="stock-drawer-backdrop" class="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs hidden opacity-0"></div>
+
+  <aside id="stock-drawer" class="fixed top-0 right-0 z-50 h-full w-full max-w-4xl bg-[#0b1120] border-l border-slate-800 shadow-2xl flex flex-col drawer-closed">
+    <!-- Drawer Header -->
+    <div class="px-5 py-4 border-b border-slate-800 bg-slate-900/90 flex items-start justify-between gap-4 shrink-0">
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="drawer-star-btn" title="เพิ่ม/ลบ Watchlist" class="text-slate-500 hover:text-amber-400 transition">
+            <i data-lucide="star" class="w-5 h-5"></i>
+          </button>
+          <h2 id="drawer-symbol" class="text-xl font-bold font-mono-num text-white tracking-tight">—</h2>
+          <span id="drawer-close-price" class="text-lg font-bold font-mono-num text-white">—</span>
+          <span id="drawer-chg-pct" class="text-sm font-semibold font-mono-num px-2 py-0.5 rounded">—</span>
+          <div id="drawer-badges" class="flex flex-wrap items-center gap-1.5"></div>
+        </div>
+        <p id="drawer-subtitle" class="text-xs text-slate-400 mt-1 truncate">—</p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <a id="drawer-tv-link" href="#" target="_blank" rel="noopener noreferrer" title="เปิดกราฟบน TradingView"
+           class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 hover:text-sky-300 border border-sky-500/30 text-xs font-medium transition">
+          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+          <span>TradingView</span>
+        </a>
+        <button id="drawer-close-btn" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Drawer Scrollable Body -->
+    <div class="flex-1 overflow-y-auto p-5 space-y-5">
+
+      <!-- Bot Pick Reason Banner -->
+      <div id="drawer-bot-banner" class="hidden bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 text-xs space-y-1">
+        <div class="flex items-center gap-2 font-semibold text-amber-400">
+          <i data-lucide="bot" class="w-4 h-4"></i>
+          <span id="drawer-bot-strategy">Bot Pick</span>
+        </div>
+        <p id="drawer-bot-reason" class="text-slate-200 leading-relaxed"></p>
+      </div>
+
+      <!-- Interactive Charts Card -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+        <!-- Chart Toolbar -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <!-- Timeframe -->
+          <div class="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+            <button data-tf="90" class="tf-btn px-2.5 py-1 rounded text-xs font-mono-num text-slate-400 hover:text-white">3M</button>
+            <button data-tf="180" class="tf-btn px-2.5 py-1 rounded text-xs font-mono-num bg-emerald-500/20 text-emerald-400 font-semibold">6M</button>
+            <button data-tf="365" class="tf-btn px-2.5 py-1 rounded text-xs font-mono-num text-slate-400 hover:text-white">1Y</button>
+          </div>
+
+          <!-- Overlay Toggles -->
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <label class="flex items-center gap-1 cursor-pointer select-none text-sky-400">
+              <input id="toggle-ema20" type="checkbox" checked class="rounded bg-slate-950 border-slate-700 text-sky-500 focus:ring-0" />
+              <span>EMA20</span>
+            </label>
+            <label class="flex items-center gap-1 cursor-pointer select-none text-amber-400">
+              <input id="toggle-ema50" type="checkbox" checked class="rounded bg-slate-950 border-slate-700 text-amber-500 focus:ring-0" />
+              <span>EMA50</span>
+            </label>
+            <label class="flex items-center gap-1 cursor-pointer select-none text-rose-400">
+              <input id="toggle-ema200" type="checkbox" checked class="rounded bg-slate-950 border-slate-700 text-rose-500 focus:ring-0" />
+              <span>EMA200</span>
+            </label>
+            <label class="flex items-center gap-1 cursor-pointer select-none text-purple-400">
+              <input id="toggle-bb" type="checkbox" class="rounded bg-slate-950 border-slate-700 text-purple-500 focus:ring-0" />
+              <span>BB</span>
+            </label>
+          </div>
+
+          <!-- Sub-chart Switch -->
+          <div class="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+            <button data-sub="macd" class="subchart-btn px-2.5 py-1 rounded text-xs font-medium bg-emerald-500/20 text-emerald-400">MACD</button>
+            <button data-sub="rsi" class="subchart-btn px-2.5 py-1 rounded text-xs font-medium text-slate-400 hover:text-white">RSI 14</button>
+          </div>
+        </div>
+
+        <!-- Crosshair OHLCV Legend -->
+        <div id="chart-ohlc-legend" class="text-[11px] font-mono-num text-slate-400 flex flex-wrap gap-x-3 gap-y-1 min-h-[18px]">
+          <span>เลื่อนเมาส์บนกราฟเพื่อดูค่า OHLCV</span>
+        </div>
+
+        <!-- Main Chart -->
+        <div id="tv-main-chart" class="w-full h-[320px] rounded-lg overflow-hidden bg-[#0b1120]"></div>
+
+        <!-- Sub Chart -->
+        <div id="tv-sub-chart" class="w-full h-[145px] rounded-lg overflow-hidden bg-[#0b1120] border-t border-slate-800/80 pt-1"></div>
+      </div>
+
+      <!-- Trade Plan Calculator & Portfolio Position -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- Trade Plan Calculator (ATR14) -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+              <i data-lucide="calculator" class="w-4 h-4 text-emerald-400"></i>
+              <span>Trade Plan Calculator (ATR14)</span>
+            </h3>
+            <span id="calc-atr-badge" class="text-xs font-mono-num px-2 py-0.5 rounded bg-slate-800 text-slate-300">ATR14: —</span>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">งบ (THB)</label>
+              <input id="calc-budget" type="number" step="5000" min="0" value="100000" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-500" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Risk %</label>
+              <input id="calc-risk-pct" type="number" step="0.5" min="0.1" max="20" value="2" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-500" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">ATR Mult</label>
+              <input id="calc-atr-mult" type="number" step="0.1" min="0.5" max="5" value="1.5" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-500" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Entry Price</label>
+              <input id="calc-entry" type="number" step="0.05" min="0" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-500" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
+            <div class="bg-slate-950/70 rounded-lg p-2.5">
+              <span class="text-[11px] text-slate-400 block">Stop Loss</span>
+              <span id="calc-out-sl" class="font-mono-num font-semibold text-rose-400 text-sm">—</span>
+            </div>
+            <div class="bg-slate-950/70 rounded-lg p-2.5">
+              <span class="text-[11px] text-slate-400 block">TP1 (2R)</span>
+              <span id="calc-out-tp1" class="font-mono-num font-semibold text-emerald-400 text-sm">—</span>
+            </div>
+            <div class="bg-slate-950/70 rounded-lg p-2.5">
+              <span class="text-[11px] text-slate-400 block">TP2 (3R)</span>
+              <span id="calc-out-tp2" class="font-mono-num font-semibold text-teal-400 text-sm">—</span>
+            </div>
+            <div class="bg-slate-950/70 rounded-lg p-2.5">
+              <span class="text-[11px] text-slate-400 block">Shares (Lot 100)</span>
+              <span id="calc-out-shares" class="font-mono-num font-semibold text-white text-sm">—</span>
+            </div>
+            <div class="bg-slate-950/70 rounded-lg p-2.5">
+              <span class="text-[11px] text-slate-400 block">Position Cost</span>
+              <span id="calc-out-cost" class="font-mono-num font-semibold text-slate-200 text-sm">—</span>
+            </div>
+            <div class="bg-slate-950/70 rounded-lg p-2.5">
+              <span class="text-[11px] text-slate-400 block">Max Loss / Risk/Sh</span>
+              <span id="calc-out-loss" class="font-mono-num font-semibold text-rose-300 text-sm">—</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Portfolio Position & Technical Snapshot -->
+        <div class="space-y-4">
+          <div id="drawer-portfolio-card" class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2 mb-3">
+              <i data-lucide="briefcase" class="w-4 h-4 text-sky-400"></i>
+              <span>สถานะในพอร์ต (Portfolio Position)</span>
+            </h3>
+            <div id="drawer-portfolio-body" class="text-xs text-slate-400">ยังไม่มีหุ้นตัวนี้ในพอร์ต</div>
+          </div>
+
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2 mb-2.5">
+              <i data-lucide="activity" class="w-4 h-4 text-emerald-400"></i>
+              <span>Technical Snapshot</span>
+            </h3>
+            <div id="drawer-tech-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VI Fundamental Score Bars -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+            <i data-lucide="bar-chart-3" class="w-4 h-4 text-amber-400"></i>
+            <span>VI Fundamental Scores</span>
+          </h3>
+          <span id="drawer-vi-summary" class="text-xs font-mono-num text-amber-400 font-semibold">—</span>
+        </div>
+        <div id="drawer-vi-bars" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
+          <span class="text-slate-500">ไม่มีข้อมูล VI Score</span>
+        </div>
+      </div>
+
+      <!-- AI Evaluation History -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+        <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+          <i data-lucide="sparkles" class="w-4 h-4 text-purple-400"></i>
+          <span>AI Evaluation History</span>
+        </h3>
+        <div id="drawer-ai-history" class="space-y-2.5 text-xs">
+          <span class="text-slate-500">ไม่มีประวัติการประเมินจาก AI</span>
+        </div>
+      </div>
+
+    </div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

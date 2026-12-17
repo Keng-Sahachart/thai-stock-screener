@@ -1,0 +1,1419 @@
+/* Thai Stock Screener — Frontend Application */
+(() => {
+  'use strict';
+
+  // ==================== STATE ====================
+  const state = {
+    activeTab: 'screener',
+    meta: null,
+    selectedDate: '',
+    allStocks: [],
+    filteredStocks: [],
+    activePreset: 'uptrend', // Default active on load
+    sortCol: 'macd_12_26_9_hist_accel_pct',
+    sortDir: 'desc',
+    watchlist: new Set(JSON.parse(localStorage.getItem('tss_watchlist') || '[]')),
+
+    // Drawer & Chart state
+    drawerSymbol: null,
+    drawerDetail: null,
+    chartCandles: [],
+    chartTimeframe: 180,
+    subChartMode: 'macd', // 'macd' | 'rsi'
+    mainChart: null,
+    subChart: null,
+    chartResizeObserver: null,
+
+    // Tab data cache flags
+    portfolioLoaded: false,
+    aiRadarLoaded: false,
+  };
+
+  // ==================== HELPERS ====================
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function tradingViewUrl(symbol) {
+    const sym = String(symbol || '').trim().toUpperCase();
+    return `https://www.tradingview.com/chart/?symbol=SET%3A${encodeURIComponent(sym)}`;
+  }
+
+  function renderTvLink(symbol) {
+    if (!symbol) return '';
+    const url = tradingViewUrl(symbol);
+    return `<a href="${url}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="เปิด ${escapeHtml(symbol)} ใน TradingView" class="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium bg-sky-500/10 text-sky-400 hover:bg-sky-500/25 hover:text-sky-300 border border-sky-500/25 transition">TV↗</a>`;
+  }
+
+  function isNum(v) {
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  }
+
+  function fmtNum(v, decimals = 2) {
+    if (!isNum(v)) return '—';
+    return Number(v).toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+  }
+
+  function fmtInt(v) {
+    if (!isNum(v)) return '—';
+    return Math.round(Number(v)).toLocaleString('en-US');
+  }
+
+  function fmtPct(v, decimals = 2, showSign = true) {
+    if (!isNum(v)) return '—';
+    const num = Number(v);
+    const sign = showSign && num > 0 ? '+' : '';
+    return `${sign}${num.toFixed(decimals)}%`;
+  }
+
+  function chgColorClass(v) {
+    if (!isNum(v) || Number(v) === 0) return 'text-slate-300';
+    return Number(v) > 0 ? 'text-emerald-400' : 'text-rose-400';
+  }
+
+  function debounce(fn, delay = 160) {
+    let timer;
+    return (...args) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fn(...args), delay);
+    };
+  }
+
+  async function fetchJson(url) {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} (${url})`);
+    }
+    return res.json();
+  }
+
+  function saveWatchlist() {
+    localStorage.setItem('tss_watchlist', JSON.stringify(Array.from(state.watchlist)));
+  }
+
+  function toggleWatchlist(symbol) {
+    if (!symbol) return;
+    if (state.watchlist.has(symbol)) {
+      state.watchlist.delete(symbol);
+    } else {
+      state.watchlist.add(symbol);
+    }
+    saveWatchlist();
+    updatePresetCounts();
+    if (state.activeTab === 'screener') {
+      applyFiltersAndRender();
+    }
+    if (state.drawerSymbol === symbol) {
+      updateDrawerStarIcon();
+    }
+  }
+
+  // ==================== BADGE FORMATTERS ====================
+  function renderZoneBadge(zone) {
+    if (!zone) return '<span class="text-slate-500">—</span>';
+    const map = {
+      STRONG_BUY_ZONE: ['Strong Buy', 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'],
+      BUY_ZONE: ['Buy Zone', 'bg-teal-500/15 text-teal-400 border-teal-500/30'],
+      SELL_ZONE: ['Sell Zone', 'bg-amber-500/15 text-amber-400 border-amber-500/30'],
+      STRONG_SELL_ZONE: ['Strong Sell', 'bg-rose-500/15 text-rose-400 border-rose-500/30'],
+    };
+    const [label, cls] = map[zone] || [zone.replace(/_/g, ' '), 'bg-slate-800 text-slate-300 border-slate-700'];
+    return `<span class="inline-block px-2 py-0.5 rounded text-[11px] font-medium border ${cls}">${escapeHtml(label)}</span>`;
+  }
+
+  function renderSignalBadge(status) {
+    if (!status) return '<span class="text-slate-500">—</span>';
+    const map = {
+      EXPLOSIVE_VOLUME_SURGE: ['Explosive Vol', 'bg-orange-500/15 text-orange-400 border-orange-500/30'],
+      CONFIRMED_BY_VOLUME: ['Vol Confirmed', 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'],
+      NEUTRAL: ['Neutral', 'bg-slate-800 text-slate-400 border-slate-700'],
+      LOW_VOLUME_WARNING: ['Low Vol Warn', 'bg-amber-500/15 text-amber-300 border-amber-500/30'],
+      HIGH_VOLUME_SELLOFF: ['High Vol Sell', 'bg-rose-500/15 text-rose-400 border-rose-500/30'],
+    };
+    const [label, cls] = map[status] || [status.replace(/_/g, ' '), 'bg-slate-800 text-slate-300 border-slate-700'];
+    return `<span class="inline-block px-2 py-0.5 rounded text-[11px] font-medium border ${cls}">${escapeHtml(label)}</span>`;
+  }
+
+  function renderTrendCell(row) {
+    const t = row.trend_status || 'unknown';
+    const tMap = {
+      uptrend: '<span class="text-emerald-400 font-medium">Uptrend</span>',
+      sideway: '<span class="text-amber-400 font-medium">Sideway</span>',
+      downtrend: '<span class="text-rose-400 font-medium">Downtrend</span>',
+    };
+    const dot = (ok, title) =>
+      `<span title="${title}" class="inline-block w-2 h-2 rounded-full ${ok ? 'bg-emerald-400' : 'bg-slate-700'}"></span>`;
+    return `
+      <div class="flex items-center gap-2">
+        ${tMap[t] || `<span class="text-slate-400">${escapeHtml(t)}</span>`}
+        <div class="flex items-center gap-1" title="EMA Alignment: C>20 | 20>50 | 50>200">
+          ${dot(row.close_above_ema20, 'Close > EMA20')}
+          ${dot(row.ema20_above_ema50, 'EMA20 > EMA50')}
+          ${dot(row.ema50_above_ema200, 'EMA50 > EMA200')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAiVerdictCell(row) {
+    if (!row.ai_decision) return '<span class="text-slate-600">—</span>';
+    const d = row.ai_decision.toUpperCase();
+    const clsMap = {
+      BUY: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+      HOLD: 'bg-sky-500/15 text-sky-400 border-sky-500/30',
+      SELL: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+      SKIP: 'bg-slate-800 text-slate-400 border-slate-700',
+    };
+    const cls = clsMap[d] || 'bg-slate-800 text-slate-300 border-slate-700';
+    const conf = isNum(row.ai_confidence) ? ` ${Math.round(row.ai_confidence)}%` : '';
+    return `<span class="inline-block px-2 py-0.5 rounded text-[11px] font-mono-num font-medium border ${cls}">${escapeHtml(d)}${conf}</span>`;
+  }
+
+  // ==================== INITIALIZATION ====================
+  async function init() {
+    bindEvents();
+    checkCustomPresetButton();
+
+    try {
+      const meta = await fetchJson('/api/filters/meta');
+      state.meta = meta;
+      populateFilterMeta(meta);
+
+      const dates = meta.available_dates || [];
+      if (dates.length > 0) {
+        state.selectedDate = dates[0];
+        $('tradeDateSelect').value = state.selectedDate;
+      }
+
+      await loadDateData(state.selectedDate);
+    } catch (err) {
+      console.error('Init error:', err);
+      $('screener-tbody').innerHTML = `<tr><td colspan="14" class="py-12 text-center text-rose-400">ไม่สามารถเชื่อมต่อ API ได้: ${escapeHtml(err.message)}</td></tr>`;
+    }
+
+    if (window.lucide) lucide.createIcons();
+  }
+
+  function populateFilterMeta(meta) {
+    const dateSel = $('tradeDateSelect');
+    dateSel.innerHTML = (meta.available_dates || [])
+      .map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`)
+      .join('');
+
+    const fillSelect = (id, items, defaultLabel = 'ทั้งหมด') => {
+      const el = $(id);
+      if (!el) return;
+      el.innerHTML = `<option value="">${defaultLabel}</option>` +
+        (items || []).map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+    };
+
+    fillSelect('filter-sector', meta.sectors, 'ทุก Sector');
+    fillSelect('filter-trend', meta.trend_statuses);
+    fillSelect('filter-zone', meta.market_zones);
+    fillSelect('filter-signal', meta.signal_statuses);
+    fillSelect('filter-dual-macd', meta.dual_macd_options);
+  }
+
+  async function loadDateData(tradeDate) {
+    const refreshIcon = $('refreshIcon');
+    if (refreshIcon) refreshIcon.classList.add('animate-spin');
+
+    try {
+      const dateParam = tradeDate ? `?trade_date=${encodeURIComponent(tradeDate)}` : '';
+      const screenerUrl = tradeDate
+        ? `/api/screener?trade_date=${encodeURIComponent(tradeDate)}&preset=all`
+        : '/api/screener?preset=all';
+
+      const [overview, screener] = await Promise.all([
+        fetchJson(`/api/overview${dateParam}`),
+        fetchJson(screenerUrl),
+      ]);
+
+      renderOverview(overview);
+      state.allStocks = screener.items || [];
+      updatePresetCounts();
+      applyFiltersAndRender();
+    } catch (err) {
+      console.error('Load date error:', err);
+      $('screener-tbody').innerHTML = `<tr><td colspan="14" class="py-12 text-center text-rose-400">โหลดข้อมูลล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
+    } finally {
+      if (refreshIcon) refreshIcon.classList.remove('animate-spin');
+    }
+  }
+
+  // ==================== OVERVIEW & CHIPS ====================
+  function renderOverview(ov) {
+    if (!ov) return;
+    const total = ov.total_stocks || 0;
+    const tc = ov.trend_counts || {};
+    const up = tc.uptrend || 0;
+    const side = tc.sideway || 0;
+    const down = tc.downtrend || 0;
+
+    $('kpi-total').textContent = fmtInt(total);
+    $('kpi-date-badge').textContent = ov.selected_date || ov.latest_trade_date || '—';
+    $('kpi-up-mini').textContent = fmtInt(up);
+    $('kpi-side-mini').textContent = fmtInt(side);
+    $('kpi-down-mini').textContent = fmtInt(down);
+
+    if (total > 0) {
+      $('breadth-bar-up').style.width = `${(up / total) * 100}%`;
+      $('breadth-bar-side').style.width = `${(side / total) * 100}%`;
+      $('breadth-bar-down').style.width = `${(down / total) * 100}%`;
+      $('kpi-uptrend-pct').textContent = `${((up / total) * 100).toFixed(1)}%`;
+    } else {
+      $('breadth-bar-up').style.width = '0%';
+      $('breadth-bar-side').style.width = '0%';
+      $('breadth-bar-down').style.width = '0%';
+      $('kpi-uptrend-pct').textContent = '0%';
+    }
+
+    $('kpi-uptrend').textContent = fmtInt(up);
+    $('kpi-strong-buy').textContent = fmtInt((ov.zone_counts || {}).STRONG_BUY_ZONE || 0);
+    $('kpi-vol-surge').textContent = fmtInt((ov.signal_counts || {}).EXPLOSIVE_VOLUME_SURGE || 0);
+    $('kpi-bot-picks').textContent = fmtInt(ov.bot_buy_count || 0);
+
+    // Top 5 Vol Surge Chips
+    const renderChips = (containerId, items, metricFn) => {
+      const container = $(containerId);
+      if (!items || items.length === 0) {
+        container.innerHTML = '<span class="text-xs text-slate-500">ไม่มีข้อมูล</span>';
+        return;
+      }
+      container.innerHTML = items.slice(0, 5).map((item) => `
+        <button data-open-symbol="${escapeHtml(item.symbol)}" class="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-slate-600 text-xs flex items-center gap-1.5 transition">
+          <span class="font-mono-num font-semibold text-white">${escapeHtml(item.symbol)}</span>
+          <span class="font-mono-num text-[11px] ${metricFn(item).cls}">${metricFn(item).text}</span>
+        </button>
+      `).join('');
+    };
+
+    renderChips('top-vol-surge-chips', ov.top_vol_surge, (i) => ({
+      text: `${fmtNum(i.vol_surge_ratio, 1)}x`,
+      cls: 'text-orange-400',
+    }));
+
+    renderChips('top-macd-accel-chips', ov.top_macd_accel, (i) => ({
+      text: fmtPct(i.macd_12_26_9_hist_accel_pct, 1),
+      cls: chgColorClass(i.macd_12_26_9_hist_accel_pct),
+    }));
+  }
+
+  // ==================== PRESETS & CLIENT FILTERING ====================
+  function matchesPreset(item, preset) {
+    switch (preset) {
+      case 'uptrend':
+        return item.trend_status === 'uptrend';
+      case 'bot':
+        return item.is_bot_pick === true;
+      case 'strong_buy_vol':
+        return (
+          item.trend_status === 'uptrend' &&
+          item.market_zone === 'STRONG_BUY_ZONE' &&
+          ['CONFIRMED_BY_VOLUME', 'EXPLOSIVE_VOLUME_SURGE'].includes(item.signal_validation_status)
+        );
+      case 'ai_top':
+        return (
+          item.ai_top_pick === true ||
+          (item.ai_decision === 'BUY' && isNum(item.ai_confidence) && Number(item.ai_confidence) >= 75)
+        );
+      case 'watchlist':
+        return state.watchlist.has(item.symbol);
+      case 'all':
+      default:
+        return true;
+    }
+  }
+
+  function updatePresetCounts() {
+    const presets = ['uptrend', 'bot', 'strong_buy_vol', 'ai_top', 'watchlist', 'all'];
+    for (const p of presets) {
+      const el = $(`preset-count-${p}`);
+      if (el) {
+        const count = state.allStocks.filter((item) => matchesPreset(item, p)).length;
+        el.textContent = fmtInt(count);
+      }
+    }
+  }
+
+  function getFilterValues() {
+    const numVal = (id) => {
+      const v = $(id)?.value?.trim();
+      return v === '' || v === undefined ? null : Number(v);
+    };
+    return {
+      search: ($('filter-search')?.value || '').trim().toUpperCase(),
+      sector: $('filter-sector')?.value || '',
+      minTurnover: numVal('filter-min-turnover'),
+      rsiMin: numVal('filter-rsi-min'),
+      rsiMax: numVal('filter-rsi-max'),
+      hideExcluded: $('filter-hide-excluded')?.checked ?? true,
+      equityOnly: $('filter-equity-only')?.checked ?? false,
+      trend: $('filter-trend')?.value || '',
+      zone: $('filter-zone')?.value || '',
+      signal: $('filter-signal')?.value || '',
+      dualMacd: $('filter-dual-macd')?.value || '',
+      priceMin: numVal('filter-price-min'),
+      priceMax: numVal('filter-price-max'),
+      volSurgeMin: numVal('filter-vol-surge-min'),
+      daysCrossMax: numVal('filter-days-cross-max'),
+      minVi: numVal('filter-min-vi'),
+      aboveEma20: $('filter-above-ema20')?.checked ?? false,
+      ema20_50: $('filter-ema20-50')?.checked ?? false,
+      ema50_200: $('filter-ema50-200')?.checked ?? false,
+    };
+  }
+
+  function applyFiltersAndRender() {
+    const f = getFilterValues();
+
+    let rows = state.allStocks.filter((item) => {
+      if (!matchesPreset(item, state.activePreset)) return false;
+
+      if (f.hideExcluded && item.is_excluded) return false;
+      if (f.equityOnly && item.quote_type !== 'EQUITY') return false;
+
+      if (f.search) {
+        const sym = (item.symbol || '').toUpperCase();
+        const name = (item.short_name || '').toUpperCase();
+        if (!sym.includes(f.search) && !name.includes(f.search)) return false;
+      }
+
+      if (f.sector && item.sector !== f.sector) return false;
+      if (f.minTurnover !== null && (!isNum(item.turnover_mb) || Number(item.turnover_mb) < f.minTurnover)) return false;
+      if (f.rsiMin !== null && (!isNum(item.rsi14) || Number(item.rsi14) < f.rsiMin)) return false;
+      if (f.rsiMax !== null && (!isNum(item.rsi14) || Number(item.rsi14) > f.rsiMax)) return false;
+
+      if (f.trend && item.trend_status !== f.trend) return false;
+      if (f.zone && item.market_zone !== f.zone) return false;
+      if (f.signal && item.signal_validation_status !== f.signal) return false;
+      if (f.dualMacd && item.dual_macd_confluence !== f.dualMacd) return false;
+
+      if (f.priceMin !== null && (!isNum(item.close) || Number(item.close) < f.priceMin)) return false;
+      if (f.priceMax !== null && (!isNum(item.close) || Number(item.close) > f.priceMax)) return false;
+
+      if (f.volSurgeMin !== null && (!isNum(item.vol_surge_ratio) || Number(item.vol_surge_ratio) < f.volSurgeMin)) return false;
+      if (f.daysCrossMax !== null && (!isNum(item.days_since_signal_cross) || Number(item.days_since_signal_cross) > f.daysCrossMax)) return false;
+      if (f.minVi !== null && (!isNum(item.value_score) || Number(item.value_score) < f.minVi)) return false;
+
+      if (f.aboveEma20 && !item.close_above_ema20) return false;
+      if (f.ema20_50 && !item.ema20_above_ema50) return false;
+      if (f.ema50_200 && !item.ema50_above_ema200) return false;
+
+      return true;
+    });
+
+    // Sort
+    const col = state.sortCol;
+    const dir = state.sortDir === 'asc' ? 1 : -1;
+    rows.sort((a, b) => {
+      const va = a[col];
+      const vb = b[col];
+      const aNull = va === null || va === undefined || va === '';
+      const bNull = vb === null || vb === undefined || vb === '';
+      if (aNull && bNull) return 0;
+      if (aNull) return 1; // Nulls always last
+      if (bNull) return -1;
+
+      if (typeof va === 'number' && typeof vb === 'number') {
+        return (va - vb) * dir;
+      }
+      return String(va).localeCompare(String(vb)) * dir;
+    });
+
+    state.filteredStocks = rows;
+    renderScreenerTable(rows);
+    updateSortIcons();
+  }
+
+  function renderScreenerTable(rows) {
+    const tbody = $('screener-tbody');
+    const emptyEl = $('screener-empty-state');
+    $('screener-result-count').textContent = `แสดง ${fmtInt(rows.length)} จาก ${fmtInt(state.allStocks.length)} ตัว`;
+
+    if (rows.length === 0) {
+      tbody.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+    tbody.innerHTML = rows.map((r) => {
+      const starred = state.watchlist.has(r.symbol);
+      const badges = [];
+      if (r.is_bot_pick) badges.push('<span class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/30">BOT</span>');
+      if (r.in_portfolio) badges.push('<span class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-sky-500/20 text-sky-400 border border-sky-500/30">PORT</span>');
+      if (r.ai_top_pick) badges.push('<span class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-purple-500/20 text-purple-400 border border-purple-500/30">AI TOP</span>');
+      if (r.is_excluded) badges.push('<span class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/30">EXCL</span>');
+
+      return `
+        <tr data-symbol="${escapeHtml(r.symbol)}" class="cursor-pointer">
+          <td class="py-2.5 px-2.5 text-center">
+            <button data-star-symbol="${escapeHtml(r.symbol)}" class="p-1 rounded hover:bg-slate-800 transition ${starred ? 'text-amber-400' : 'text-slate-600 hover:text-amber-300'}" title="Watchlist">
+              ${starred ? '★' : '☆'}
+            </button>
+          </td>
+          <td class="py-2.5 px-3">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="font-mono-num font-semibold text-white">${escapeHtml(r.symbol)}</span>
+              ${renderTvLink(r.symbol)}
+              ${badges.join('')}
+            </div>
+            <div class="text-[11px] text-slate-400 max-w-[170px] truncate">${escapeHtml(r.short_name || r.sector || '')}</div>
+          </td>
+          <td class="py-2.5 px-3 text-right font-mono-num font-medium text-white">${fmtNum(r.close, 2)}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num font-medium ${chgColorClass(r.chg_pct)}">${fmtPct(r.chg_pct, 2)}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtNum(r.turnover_mb, 2)}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num ${isNum(r.vol_surge_ratio) && r.vol_surge_ratio >= 2 ? 'text-orange-400 font-semibold' : 'text-slate-300'}">${isNum(r.vol_surge_ratio) ? fmtNum(r.vol_surge_ratio, 2) + 'x' : '—'}</td>
+          <td class="py-2.5 px-3">${renderTrendCell(r)}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num ${isNum(r.rsi14) && r.rsi14 >= 70 ? 'text-amber-400' : 'text-slate-300'}">${fmtNum(r.rsi14, 1)}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num ${chgColorClass(r.macd_12_26_9_hist_accel_pct)}">${fmtPct(r.macd_12_26_9_hist_accel_pct, 1)}</td>
+          <td class="py-2.5 px-3">${renderZoneBadge(r.market_zone)}</td>
+          <td class="py-2.5 px-3">${renderSignalBadge(r.signal_validation_status)}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${isNum(r.days_since_signal_cross) ? fmtInt(r.days_since_signal_cross) : '—'}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num ${isNum(r.value_score) && r.value_score >= 70 ? 'text-emerald-400 font-semibold' : 'text-slate-300'}">${fmtNum(r.value_score, 1)}</td>
+          <td class="py-2.5 px-3">${renderAiVerdictCell(r)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function updateSortIcons() {
+    document.querySelectorAll('.sort-th').forEach((th) => {
+      const col = th.dataset.sort;
+      const icon = th.querySelector('.sort-icon');
+      if (!icon) return;
+      if (col === state.sortCol) {
+        icon.textContent = state.sortDir === 'asc' ? ' ▲' : ' ▼';
+        th.classList.add('text-emerald-400');
+      } else {
+        icon.textContent = '';
+        th.classList.remove('text-emerald-400');
+      }
+    });
+  }
+
+  // ==================== CUSTOM FILTER PRESET & CSV ====================
+  function saveCustomFilterPreset() {
+    const data = {
+      search: $('filter-search').value,
+      sector: $('filter-sector').value,
+      minTurnover: $('filter-min-turnover').value,
+      rsiMin: $('filter-rsi-min').value,
+      rsiMax: $('filter-rsi-max').value,
+      hideExcluded: $('filter-hide-excluded').checked,
+      equityOnly: $('filter-equity-only').checked,
+      trend: $('filter-trend').value,
+      zone: $('filter-zone').value,
+      signal: $('filter-signal').value,
+      dualMacd: $('filter-dual-macd').value,
+      priceMin: $('filter-price-min').value,
+      priceMax: $('filter-price-max').value,
+      volSurgeMin: $('filter-vol-surge-min').value,
+      daysCrossMax: $('filter-days-cross-max').value,
+      minVi: $('filter-min-vi').value,
+      aboveEma20: $('filter-above-ema20').checked,
+      ema20_50: $('filter-ema20-50').checked,
+      ema50_200: $('filter-ema50-200').checked,
+    };
+    localStorage.setItem('tss_custom_filter', JSON.stringify(data));
+    checkCustomPresetButton();
+  }
+
+  function loadCustomFilterPreset() {
+    const raw = localStorage.getItem('tss_custom_filter');
+    if (!raw) return;
+    try {
+      const d = JSON.parse(raw);
+      $('filter-search').value = d.search || '';
+      $('filter-sector').value = d.sector || '';
+      $('filter-min-turnover').value = d.minTurnover || '';
+      $('filter-rsi-min').value = d.rsiMin || '';
+      $('filter-rsi-max').value = d.rsiMax || '';
+      $('filter-hide-excluded').checked = d.hideExcluded ?? true;
+      $('filter-equity-only').checked = d.equityOnly ?? false;
+      $('filter-trend').value = d.trend || '';
+      $('filter-zone').value = d.zone || '';
+      $('filter-signal').value = d.signal || '';
+      $('filter-dual-macd').value = d.dualMacd || '';
+      $('filter-price-min').value = d.priceMin || '';
+      $('filter-price-max').value = d.priceMax || '';
+      $('filter-vol-surge-min').value = d.volSurgeMin || '';
+      $('filter-days-cross-max').value = d.daysCrossMax || '';
+      $('filter-min-vi').value = d.minVi || '';
+      $('filter-above-ema20').checked = d.aboveEma20 ?? false;
+      $('filter-ema20-50').checked = d.ema20_50 ?? false;
+      $('filter-ema50-200').checked = d.ema50_200 ?? false;
+      applyFiltersAndRender();
+    } catch (e) {
+      console.error('Failed to load custom filter:', e);
+    }
+  }
+
+  function checkCustomPresetButton() {
+    const btn = $('load-custom-preset-btn');
+    if (!btn) return;
+    if (localStorage.getItem('tss_custom_filter')) {
+      btn.classList.remove('hidden');
+    } else {
+      btn.classList.add('hidden');
+    }
+  }
+
+  function resetAllFilters() {
+    $('filter-search').value = '';
+    $('filter-sector').value = '';
+    $('filter-min-turnover').value = '';
+    $('filter-rsi-min').value = '';
+    $('filter-rsi-max').value = '';
+    $('filter-hide-excluded').checked = true;
+    $('filter-equity-only').checked = false;
+    $('filter-trend').value = '';
+    $('filter-zone').value = '';
+    $('filter-signal').value = '';
+    $('filter-dual-macd').value = '';
+    $('filter-price-min').value = '';
+    $('filter-price-max').value = '';
+    $('filter-vol-surge-min').value = '';
+    $('filter-days-cross-max').value = '';
+    $('filter-min-vi').value = '';
+    $('filter-above-ema20').checked = false;
+    $('filter-ema20-50').checked = false;
+    $('filter-ema50-200').checked = false;
+    applyFiltersAndRender();
+  }
+
+  function exportCsv() {
+    const rows = state.filteredStocks;
+    if (!rows || rows.length === 0) return;
+
+    const cols = [
+      'symbol', 'short_name', 'sector', 'close', 'chg_pct', 'turnover_mb', 'vol_surge_ratio',
+      'trend_status', 'rsi14', 'macd_12_26_9_hist_accel_pct', 'market_zone',
+      'signal_validation_status', 'days_since_signal_cross', 'value_score', 'ai_decision', 'ai_confidence'
+    ];
+    const esc = (v) => {
+      if (v === null || v === undefined) return '';
+      let s = String(v);
+      // Mitigate CSV formula injection for non-numeric strings
+      if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) {
+        s = "'" + s;
+      }
+      s = s.replace(/"/g, '""');
+      return /[",\r\n]/.test(s) ? `"${s}"` : s;
+    };
+
+    const csvLines = [
+      cols.join(','),
+      ...rows.map((r) => cols.map((c) => esc(r[c])).join(',')),
+    ];
+
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `thai-stock-screener-${state.selectedDate || 'latest'}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // ==================== TAB 2: PORTFOLIO & QUEUE ====================
+  async function loadPortfolioTab() {
+    try {
+      const [port, queue] = await Promise.all([
+        fetchJson('/api/portfolio'),
+        fetchJson('/api/autobuy-queue?limit=50'),
+      ]);
+      renderPortfolio(port);
+      renderAutoBuyQueue(queue);
+      state.portfolioLoaded = true;
+    } catch (err) {
+      console.error('Portfolio load error:', err);
+      $('portfolio-tbody').innerHTML = `<tr><td colspan="12" class="py-10 text-center text-rose-400">โหลดข้อมูลพอร์ตล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+
+  function renderPortfolio(data) {
+    const s = data.summary || {};
+    $('port-kpi-holdings').textContent = fmtInt(s.holding_count);
+    $('port-kpi-bot').textContent = fmtInt(s.bot_managed_count);
+    $('port-kpi-value').textContent = fmtNum(s.total_market_value, 2);
+    $('port-kpi-cost').textContent = fmtNum(s.total_cost, 2);
+
+    const profitEl = $('port-kpi-profit');
+    profitEl.className = `mt-1.5 text-2xl font-bold font-mono-num ${chgColorClass(s.total_profit)}`;
+    profitEl.textContent = `${fmtNum(s.total_profit, 2)} (${fmtPct(s.total_profit_pct, 2)})`;
+
+    const items = data.items || [];
+    const tbody = $('portfolio-tbody');
+    if (items.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="12" class="py-10 text-center text-slate-500">ไม่มีหุ้นในพอร์ต</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = items.map((p) => `
+      <tr data-symbol="${escapeHtml(p.symbol)}" class="cursor-pointer">
+        <td class="py-2.5 px-3">
+          <div class="flex items-center gap-1.5">
+            <span class="font-mono-num font-semibold text-white">${escapeHtml(p.symbol)}</span>
+            ${renderTvLink(p.symbol)}
+          </div>
+        </td>
+        <td class="py-2.5 px-3 text-right font-mono-num">${fmtInt(p.current_volume)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtNum(p.average_price, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-white">${fmtNum(p.market_price, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num font-medium ${chgColorClass(p.profit)}">${fmtNum(p.profit, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num font-medium ${chgColorClass(p.percent_profit)}">${fmtPct(p.percent_profit, 2)}</td>
+        <td class="py-2.5 px-3 text-slate-300">${escapeHtml(p.trend_status || '—')}</td>
+        <td class="py-2.5 px-3">
+          <span class="text-xs text-slate-200">${escapeHtml(p.signal_type || '—')}</span>
+          ${p.signal_reason ? `<div class="text-[10px] text-slate-400 max-w-[200px] truncate" title="${escapeHtml(p.signal_reason)}">${escapeHtml(p.signal_reason)}</div>` : ''}
+        </td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-rose-400">${fmtNum(p.initial_stop_loss, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-amber-400">${fmtNum(p.trailing_stop_loss, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtPct(p.buffer_to_initial_sl_pct, 2, false)}</td>
+        <td class="py-2.5 px-3">
+          ${p.is_managed_by_bot
+            ? '<span class="px-2 py-0.5 rounded text-[11px] bg-amber-500/15 text-amber-400 border border-amber-500/30">BOT</span>'
+            : '<span class="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-400">Manual</span>'}
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  function renderAutoBuyQueue(data) {
+    const items = data.items || [];
+    $('autobuy-total-badge').textContent = `${fmtInt(data.total || items.length)} รายการ`;
+    const tbody = $('autobuy-tbody');
+    if (items.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="10" class="py-10 text-center text-slate-500">ไม่มีรายการใน Auto-Buy Queue</td></tr>';
+      return;
+    }
+
+    const statusCls = (st) => {
+      const s = (st || '').toUpperCase();
+      if (['EXECUTED', 'FILLED', 'DONE'].includes(s)) return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+      if (['PENDING', 'QUEUED', 'WAITING'].includes(s)) return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+      if (['FAILED', 'ERROR', 'REJECTED', 'CANCELLED'].includes(s)) return 'bg-rose-500/15 text-rose-400 border-rose-500/30';
+      return 'bg-slate-800 text-slate-300 border-slate-700';
+    };
+
+    tbody.innerHTML = items.map((q) => `
+      <tr data-symbol="${escapeHtml(q.symbol)}" class="cursor-pointer">
+        <td class="py-2.5 px-3 font-mono-num text-slate-300">${escapeHtml(q.trade_date || '—')}</td>
+        <td class="py-2.5 px-3">
+          <div class="flex items-center gap-1.5">
+            <span class="font-mono-num font-semibold text-white">${escapeHtml(q.symbol)}</span>
+            ${renderTvLink(q.symbol)}
+          </div>
+        </td>
+        <td class="py-2.5 px-3 text-slate-300">${escapeHtml(q.source_type || '—')}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-white">${fmtInt(q.recommended_shares)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-emerald-400">${fmtNum(q.trigger_price, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-rose-400">${fmtNum(q.stop_loss_plan, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num">${isNum(q.confidence_score) ? fmtNum(q.confidence_score, 0) + '%' : '—'}</td>
+        <td class="py-2.5 px-3 font-mono-num">${escapeHtml(q.vi_grade || '—')}</td>
+        <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded text-[11px] font-medium border ${statusCls(q.status)}">${escapeHtml(q.status || '—')}</span></td>
+        <td class="py-2.5 px-3 text-xs text-slate-400 max-w-[240px] truncate" title="${escapeHtml(q.error_message || q.execute_after || '')}">${escapeHtml(q.error_message || q.execute_after || '—')}</td>
+      </tr>
+    `).join('');
+  }
+
+  // ==================== TAB 3: AI RADAR ====================
+  async function loadAiRadarTab() {
+    const days = $('ai-days-select').value || '30';
+    const decision = $('ai-decision-select').value || 'ALL';
+    try {
+      const data = await fetchJson(`/api/ai/history?days=${encodeURIComponent(days)}&decision=${encodeURIComponent(decision)}`);
+      renderAiRadar(data);
+      state.aiRadarLoaded = true;
+    } catch (err) {
+      console.error('AI Radar load error:', err);
+      $('ai-history-tbody').innerHTML = `<tr><td colspan="11" class="py-10 text-center text-rose-400">โหลดข้อมูล AI Radar ล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+
+  function renderAiRadar(data) {
+    const s = data.summary || {};
+    $('ai-kpi-total').textContent = fmtInt(s.total_evals);
+    $('ai-kpi-buy').textContent = fmtInt(s.buy_count);
+
+    const fmtWinCard = (winPct, avgRet, sample) => {
+      if (!isNum(winPct)) return '<span class="text-slate-500">ไม่มีข้อมูล</span>';
+      return `<span class="text-emerald-400">${fmtNum(winPct, 1)}%</span> <span class="text-xs font-normal text-slate-400">(${fmtPct(avgRet, 2)}, n=${fmtInt(sample)})</span>`;
+    };
+    $('ai-kpi-5d').innerHTML = fmtWinCard(s.win_rate_5d_pct, s.avg_return_5d_pct, s.sample_5d);
+    $('ai-kpi-10d').innerHTML = fmtWinCard(s.win_rate_10d_pct, s.avg_return_10d_pct, s.sample_10d);
+
+    const items = data.items || [];
+    const tbody = $('ai-history-tbody');
+    if (items.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="11" class="py-10 text-center text-slate-500">ไม่มีประวัติการประเมินในช่วงที่เลือก</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = items.map((a) => `
+      <tr data-symbol="${escapeHtml(a.symbol)}" class="cursor-pointer">
+        <td class="py-2.5 px-3 font-mono-num text-slate-300">${escapeHtml(a.trade_date || '—')}</td>
+        <td class="py-2.5 px-3">
+          <div class="flex items-center gap-1.5">
+            <span class="font-mono-num font-semibold text-white">${escapeHtml(a.symbol)}</span>
+            ${renderTvLink(a.symbol)}
+            ${a.is_top_pick ? '<span class="px-1.5 py-0.2 rounded text-[10px] bg-purple-500/20 text-purple-400 border border-purple-500/30">TOP</span>' : ''}
+          </div>
+        </td>
+        <td class="py-2.5 px-3">${renderAiVerdictCell({ ai_decision: a.decision, ai_confidence: null })}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num">${isNum(a.confidence_score) ? fmtNum(a.confidence_score, 0) + '%' : '—'}</td>
+        <td class="py-2.5 px-3 font-mono-num text-amber-300">${escapeHtml(a.vi_grade || '—')}</td>
+        <td class="py-2.5 px-3 text-slate-300">${escapeHtml(a.momentum_verdict || '—')}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-white">${fmtNum(a.entry_close, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num ${chgColorClass(a.ret_3d_pct)}">${fmtPct(a.ret_3d_pct, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num ${chgColorClass(a.ret_5d_pct)}">${fmtPct(a.ret_5d_pct, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num ${chgColorClass(a.ret_10d_pct)}">${fmtPct(a.ret_10d_pct, 2)}</td>
+        <td class="py-2.5 px-3 text-xs text-slate-400 max-w-[260px] truncate" title="${escapeHtml(a.verdict_text || '')}">${escapeHtml(a.verdict_text || '—')}</td>
+      </tr>
+    `).join('');
+  }
+
+  // ==================== STOCK DETAIL DRAWER ====================
+  async function openStockDrawer(symbol) {
+    if (!symbol) return;
+    state.drawerSymbol = symbol;
+
+    const backdrop = $('stock-drawer-backdrop');
+    const drawer = $('stock-drawer');
+    backdrop.classList.remove('hidden');
+    requestAnimationFrame(() => {
+      backdrop.classList.remove('opacity-0');
+      drawer.classList.remove('drawer-closed');
+      drawer.classList.add('drawer-open');
+    });
+
+    $('drawer-symbol').textContent = symbol;
+    const tvLink = $('drawer-tv-link');
+    if (tvLink) tvLink.href = tradingViewUrl(symbol);
+    $('drawer-subtitle').textContent = 'กำลังโหลดข้อมูล...';
+    $('drawer-close-price').textContent = '—';
+    $('drawer-chg-pct').textContent = '';
+    $('drawer-badges').innerHTML = '';
+    updateDrawerStarIcon();
+
+    try {
+      const [detail, chartData] = await Promise.all([
+        fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/detail`),
+        fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/chart?days=${state.chartTimeframe}`),
+      ]);
+
+      // Guard if user switched stocks while fetching
+      if (state.drawerSymbol !== symbol) return;
+
+      state.drawerDetail = detail;
+      state.chartCandles = (chartData.candles || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+
+      renderDrawerDetail(detail);
+      renderCharts();
+    } catch (err) {
+      console.error('Drawer load error:', err);
+      $('drawer-subtitle').textContent = `โหลดข้อมูลล้มเหลว: ${err.message}`;
+    }
+  }
+
+  function closeStockDrawer() {
+    const backdrop = $('stock-drawer-backdrop');
+    const drawer = $('stock-drawer');
+    drawer.classList.remove('drawer-open');
+    drawer.classList.add('drawer-closed');
+    backdrop.classList.add('opacity-0');
+    setTimeout(() => {
+      if (!state.drawerSymbol) {
+        backdrop.classList.add('hidden');
+      }
+    }, 220);
+    destroyCharts();
+    state.drawerSymbol = null;
+  }
+
+  function updateDrawerStarIcon() {
+    const btn = $('drawer-star-btn');
+    if (!btn) return;
+    const starred = state.watchlist.has(state.drawerSymbol);
+    btn.className = `transition ${starred ? 'text-amber-400' : 'text-slate-500 hover:text-amber-300'}`;
+    btn.innerHTML = starred ? '<span class="text-xl leading-none">★</span>' : '<span class="text-xl leading-none">☆</span>';
+  }
+
+  function renderDrawerDetail(detail) {
+    const snap = detail.snapshot || {};
+    const vi = detail.vi_score;
+    const aiList = detail.ai_history || [];
+    const pos = detail.portfolio_position;
+
+    $('drawer-symbol').textContent = detail.symbol;
+    $('drawer-subtitle').textContent = [snap.short_name, snap.sector, snap.industry].filter(Boolean).join(' • ') || '—';
+    $('drawer-close-price').textContent = isNum(snap.close) ? `฿${fmtNum(snap.close, 2)}` : '—';
+
+    const chgEl = $('drawer-chg-pct');
+    chgEl.textContent = fmtPct(snap.chg_pct, 2);
+    chgEl.className = `text-xs font-semibold font-mono-num px-2 py-0.5 rounded ${
+      isNum(snap.chg_pct) && snap.chg_pct > 0
+        ? 'bg-emerald-500/15 text-emerald-400'
+        : isNum(snap.chg_pct) && snap.chg_pct < 0
+          ? 'bg-rose-500/15 text-rose-400'
+          : 'bg-slate-800 text-slate-300'
+    }`;
+
+    const badges = [];
+    if (snap.trend_status) badges.push(`<span class="px-2 py-0.5 rounded text-[11px] bg-slate-800 text-slate-200">${escapeHtml(snap.trend_status.toUpperCase())}</span>`);
+    if (snap.market_zone) badges.push(renderZoneBadge(snap.market_zone));
+    if (snap.is_bot_pick) badges.push('<span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/30">BOT PICK</span>');
+    $('drawer-badges').innerHTML = badges.join('');
+
+    // Bot Banner
+    const botBanner = $('drawer-bot-banner');
+    if (snap.is_bot_pick && (snap.bot_reason || snap.bot_strategy)) {
+      botBanner.classList.remove('hidden');
+      $('drawer-bot-strategy').textContent = `Bot Pick • ${snap.bot_strategy || 'Strategy'}`;
+      $('drawer-bot-reason').textContent = snap.bot_reason || '';
+    } else {
+      botBanner.classList.add('hidden');
+    }
+
+    // Trade Plan Calculator init
+    $('calc-atr-badge').textContent = `ATR14: ${fmtNum(snap.atr14, 2)}`;
+    if (isNum(snap.close)) {
+      $('calc-entry').value = Number(snap.close).toFixed(2);
+    }
+    recalculateTradePlan();
+
+    // Portfolio Position
+    const portBody = $('drawer-portfolio-body');
+    if (pos) {
+      portBody.innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div><span class="text-slate-400 block text-[11px]">Shares</span><span class="font-mono-num text-white font-semibold">${fmtInt(pos.current_volume)}</span></div>
+          <div><span class="text-slate-400 block text-[11px]">Avg / Market</span><span class="font-mono-num text-slate-200">${fmtNum(pos.average_price, 2)} / ${fmtNum(pos.market_price, 2)}</span></div>
+          <div><span class="text-slate-400 block text-[11px]">P&amp;L</span><span class="font-mono-num font-semibold ${chgColorClass(pos.profit)}">${fmtNum(pos.profit, 2)} (${fmtPct(pos.percent_profit, 2)})</span></div>
+          <div><span class="text-slate-400 block text-[11px]">Initial SL</span><span class="font-mono-num text-rose-400">${fmtNum(pos.initial_stop_loss, 2)}</span></div>
+          <div><span class="text-slate-400 block text-[11px]">Trailing SL</span><span class="font-mono-num text-amber-400">${fmtNum(pos.trailing_stop_loss, 2)}</span></div>
+          <div><span class="text-slate-400 block text-[11px]">Signal</span><span class="text-slate-200">${escapeHtml(pos.signal_type || '—')}</span></div>
+        </div>
+      `;
+    } else {
+      portBody.innerHTML = '<span class="text-slate-500">ยังไม่มีหุ้นตัวนี้ในพอร์ต</span>';
+    }
+
+    // Technical Snapshot Grid
+    const techItems = [
+      ['EMA20', fmtNum(snap.ema20, 2)],
+      ['EMA50', fmtNum(snap.ema50, 2)],
+      ['EMA200', fmtNum(snap.ema200, 2)],
+      ['RSI14', fmtNum(snap.rsi14, 1)],
+      ['Vol Surge', isNum(snap.vol_surge_ratio) ? fmtNum(snap.vol_surge_ratio, 2) + 'x' : '—'],
+      ['MACD Accel%', fmtPct(snap.macd_12_26_9_hist_accel_pct, 1)],
+      ['Dual MACD', snap.dual_macd_confluence || '—'],
+      ['Days in Zone', isNum(snap.days_in_current_zone) ? fmtInt(snap.days_in_current_zone) + 'd' : '—'],
+      ['Last Cross', snap.last_signal_cross_type ? `${snap.last_signal_cross_type} (${fmtInt(snap.days_since_signal_cross)}d)` : '—'],
+    ];
+    $('drawer-tech-grid').innerHTML = techItems.map(([k, v]) => `
+      <div class="bg-slate-950/70 rounded-lg px-2.5 py-2">
+        <span class="text-[10px] text-slate-400 block">${escapeHtml(k)}</span>
+        <span class="font-mono-num text-slate-200 font-medium">${escapeHtml(v)}</span>
+      </div>
+    `).join('');
+
+    // VI Fundamental Scores
+    const viSummary = $('drawer-vi-summary');
+    const viBars = $('drawer-vi-bars');
+    if (vi && isNum(vi.value_score)) {
+      viSummary.textContent = `Score: ${fmtNum(vi.value_score, 1)} ${isNum(vi.rank) ? `• Rank #${fmtInt(vi.rank)}` : ''}`;
+      const metrics = [
+        ['PE Score', vi.pe_score],
+        ['PBV Score', vi.pbv_score],
+        ['ROE Score', vi.roe_score],
+        ['ROA Score', vi.roa_score],
+        ['Yield Score', vi.yield_score],
+        ['EPS Score', vi.eps_score],
+        ['DPS Score', vi.dps_score],
+        ['NPM Score', vi.npm_score],
+        ['MG Score', vi.mg_score],
+        ['D/E Score', vi.de_score],
+        ['PEG Score', vi.peg_score],
+        ['CG Score', vi.cg_score],
+      ];
+      viBars.innerHTML = metrics.map(([label, val]) => {
+        const pct = isNum(val) ? Math.max(0, Math.min(100, Number(val))) : 0;
+        const barCls = pct >= 70 ? 'bg-emerald-500' : pct >= 40 ? 'bg-amber-500' : 'bg-rose-500';
+        return `
+          <div class="bg-slate-950/60 rounded-lg p-2.5 space-y-1.5">
+            <div class="flex justify-between text-[11px]">
+              <span class="text-slate-400">${label}</span>
+              <span class="font-mono-num text-slate-200">${fmtNum(val, 1)}</span>
+            </div>
+            <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+              <div class="${barCls} h-full rounded-full" style="width: ${pct}%"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    } else {
+      viSummary.textContent = '—';
+      viBars.innerHTML = '<span class="text-slate-500">ไม่มีข้อมูล VI Score</span>';
+    }
+
+    // AI Evaluation History
+    const aiBox = $('drawer-ai-history');
+    if (aiList.length > 0) {
+      aiBox.innerHTML = aiList.map((a) => `
+        <div class="bg-slate-950/70 border border-slate-800/80 rounded-lg p-3 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="font-mono-num text-slate-400">${escapeHtml(a.trade_date)}</span>
+              ${renderAiVerdictCell({ ai_decision: a.decision, ai_confidence: a.confidence_score })}
+              ${a.vi_grade ? `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono-num text-[11px]">VI: ${escapeHtml(a.vi_grade)}</span>` : ''}
+            </div>
+            <span class="text-[11px] text-slate-500">${escapeHtml(a.provider_used || '')}</span>
+          </div>
+          ${a.verdict_text ? `<p class="text-slate-300 leading-relaxed">${escapeHtml(a.verdict_text)}</p>` : ''}
+        </div>
+      `).join('');
+    } else {
+      aiBox.innerHTML = '<span class="text-slate-500">ไม่มีประวัติการประเมินจาก AI</span>';
+    }
+  }
+
+  function recalculateTradePlan() {
+    const snap = state.drawerDetail?.snapshot || {};
+    const atr = Number(snap.atr14);
+    const budget = Number($('calc-budget').value);
+    const riskPct = Number($('calc-risk-pct').value);
+    const mult = Number($('calc-atr-mult').value);
+    const entry = Number($('calc-entry').value);
+
+    const setDash = () => {
+      $('calc-out-sl').textContent = '—';
+      $('calc-out-tp1').textContent = '—';
+      $('calc-out-tp2').textContent = '—';
+      $('calc-out-shares').textContent = '—';
+      $('calc-out-cost').textContent = '—';
+      $('calc-out-loss').textContent = '—';
+    };
+
+    if (!isNum(atr) || atr <= 0 || !isNum(entry) || entry <= 0 || !isNum(budget) || budget <= 0 || !isNum(riskPct) || riskPct <= 0 || !isNum(mult) || mult <= 0) {
+      setDash();
+      return;
+    }
+
+    const sl = Math.max(0.01, entry - atr * mult);
+    const riskPerShare = entry - sl;
+    if (riskPerShare <= 0) {
+      setDash();
+      return;
+    }
+
+    const tp1 = entry + riskPerShare * 2;
+    const tp2 = entry + riskPerShare * 3;
+    const maxRiskAmt = budget * (riskPct / 100);
+    const sharesByRisk = Math.floor(maxRiskAmt / riskPerShare);
+    const sharesByBudget = Math.floor(budget / entry);
+    const shares = Math.floor(Math.min(sharesByRisk, sharesByBudget) / 100) * 100;
+    const posCost = shares * entry;
+    const maxLoss = shares * riskPerShare;
+
+    $('calc-out-sl').textContent = `฿${fmtNum(sl, 2)}`;
+    $('calc-out-tp1').textContent = `฿${fmtNum(tp1, 2)}`;
+    $('calc-out-tp2').textContent = `฿${fmtNum(tp2, 2)}`;
+    $('calc-out-shares').textContent = `${fmtInt(shares)} หุ้น`;
+    $('calc-out-cost').textContent = `฿${fmtNum(posCost, 0)}`;
+    $('calc-out-loss').textContent = `-฿${fmtNum(maxLoss, 0)} (${fmtNum(riskPerShare, 2)}/sh)`;
+  }
+
+  // ==================== TRADINGVIEW LIGHTWEIGHT CHARTS v4.2.1 ====================
+  function destroyCharts() {
+    if (state.chartResizeObserver) {
+      state.chartResizeObserver.disconnect();
+      state.chartResizeObserver = null;
+    }
+    if (state.mainChart) {
+      state.mainChart.remove();
+      state.mainChart = null;
+    }
+    if (state.subChart) {
+      state.subChart.remove();
+      state.subChart = null;
+    }
+    const mainEl = $('tv-main-chart');
+    const subEl = $('tv-sub-chart');
+    if (mainEl) mainEl.innerHTML = '';
+    if (subEl) subEl.innerHTML = '';
+  }
+
+  function renderCharts() {
+    destroyCharts();
+
+    const mainEl = $('tv-main-chart');
+    const subEl = $('tv-sub-chart');
+    if (!mainEl || !subEl || !window.LightweightCharts) return;
+
+    const candles = state.chartCandles;
+    if (!candles || candles.length === 0) {
+      mainEl.innerHTML = '<div class="h-full flex items-center justify-center text-xs text-slate-500">ไม่มีข้อมูลกราฟ</div>';
+      subEl.innerHTML = '';
+      return;
+    }
+
+    const baseOpts = {
+      layout: {
+        background: { color: '#0b1120' },
+        textColor: '#94a3b8',
+        fontFamily: "'JetBrains Mono', monospace",
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: 'rgba(30, 41, 59, 0.5)' },
+        horzLines: { color: 'rgba(30, 41, 59, 0.5)' },
+      },
+      crosshair: {
+        mode: LightweightCharts.CrosshairMode.Normal,
+      },
+      rightPriceScale: {
+        borderColor: '#1e293b',
+      },
+      timeScale: {
+        borderColor: '#1e293b',
+        timeVisible: false,
+      },
+    };
+
+    const mainChart = LightweightCharts.createChart(mainEl, {
+      ...baseOpts,
+      width: mainEl.clientWidth,
+      height: mainEl.clientHeight || 320,
+    });
+    state.mainChart = mainChart;
+
+    const candleSeries = mainChart.addCandlestickSeries({
+      upColor: '#10b981',
+      downColor: '#f43f5e',
+      borderVisible: false,
+      wickUpColor: '#10b981',
+      wickDownColor: '#f43f5e',
+    });
+
+    candleSeries.setData(
+      candles
+        .filter((c) => isNum(c.open) && isNum(c.high) && isNum(c.low) && isNum(c.close))
+        .map((c) => ({
+          time: c.date,
+          open: Number(c.open),
+          high: Number(c.high),
+          low: Number(c.low),
+          close: Number(c.close),
+        }))
+    );
+
+    // Volume histogram (bottom 20%)
+    const volSeries = mainChart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: '',
+    });
+    volSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+    volSeries.setData(
+      candles
+        .filter((c) => isNum(c.volume))
+        .map((c) => ({
+          time: c.date,
+          value: Number(c.volume),
+          color: Number(c.close) >= Number(c.open) ? 'rgba(16, 185, 129, 0.32)' : 'rgba(244, 63, 94, 0.32)',
+        }))
+    );
+
+    // Overlay helper
+    const addLineOverlay = (field, color, lineWidth = 1) => {
+      const series = mainChart.addLineSeries({
+        color,
+        lineWidth,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      series.setData(
+        candles
+          .filter((c) => isNum(c[field]))
+          .map((c) => ({ time: c.date, value: Number(c[field]) }))
+      );
+    };
+
+    if ($('toggle-ema20').checked) addLineOverlay('ema20', '#38bdf8', 1.5);
+    if ($('toggle-ema50').checked) addLineOverlay('ema50', '#fbbf24', 1.5);
+    if ($('toggle-ema200').checked) addLineOverlay('ema200', '#fb7185', 1.5);
+    if ($('toggle-bb').checked) {
+      addLineOverlay('bb_upper', 'rgba(192, 132, 252, 0.65)', 1);
+      addLineOverlay('bb_lower', 'rgba(192, 132, 252, 0.65)', 1);
+    }
+
+    // Crosshair OHLCV legend
+    const candleByDate = new Map(candles.map((c) => [c.date, c]));
+    mainChart.subscribeCrosshairMove((param) => {
+      const legend = $('chart-ohlc-legend');
+      if (!param || !param.time) return;
+      const c = candleByDate.get(param.time);
+      if (!c) return;
+      legend.innerHTML = `
+        <span class="text-slate-300">${escapeHtml(c.date)}</span>
+        <span>O: <strong class="text-white">${fmtNum(c.open, 2)}</strong></span>
+        <span>H: <strong class="text-emerald-400">${fmtNum(c.high, 2)}</strong></span>
+        <span>L: <strong class="text-rose-400">${fmtNum(c.low, 2)}</strong></span>
+        <span>C: <strong class="text-white">${fmtNum(c.close, 2)}</strong></span>
+        <span>Vol: <strong class="text-slate-300">${fmtInt(c.volume)}</strong></span>
+      `;
+    });
+
+    // Sub-chart (MACD or RSI)
+    const subChart = LightweightCharts.createChart(subEl, {
+      ...baseOpts,
+      width: subEl.clientWidth,
+      height: subEl.clientHeight || 145,
+    });
+    state.subChart = subChart;
+
+    if (state.subChartMode === 'macd') {
+      const histSeries = subChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false });
+      histSeries.setData(
+        candles
+          .filter((c) => isNum(c.macd_12_26_9_hist))
+          .map((c) => ({
+            time: c.date,
+            value: Number(c.macd_12_26_9_hist),
+            color: Number(c.macd_12_26_9_hist) >= 0 ? 'rgba(16, 185, 129, 0.6)' : 'rgba(244, 63, 94, 0.6)',
+          }))
+      );
+
+      const macdLine = subChart.addLineSeries({ color: '#38bdf8', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+      macdLine.setData(candles.filter((c) => isNum(c.macd_12_26_9)).map((c) => ({ time: c.date, value: Number(c.macd_12_26_9) })));
+
+      const sigLine = subChart.addLineSeries({ color: '#fb923c', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+      sigLine.setData(candles.filter((c) => isNum(c.macd_12_26_9_signal)).map((c) => ({ time: c.date, value: Number(c.macd_12_26_9_signal) })));
+    } else {
+      const rsiSeries = subChart.addLineSeries({ color: '#a78bfa', lineWidth: 1.8, priceLineVisible: false });
+      rsiSeries.setData(candles.filter((c) => isNum(c.rsi14)).map((c) => ({ time: c.date, value: Number(c.rsi14) })));
+
+      [70, 50, 30].forEach((lvl) => {
+        rsiSeries.createPriceLine({
+          price: lvl,
+          color: lvl === 50 ? 'rgba(148, 163, 184, 0.35)' : 'rgba(251, 191, 36, 0.45)',
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed,
+          axisLabelVisible: true,
+        });
+      });
+    }
+
+    mainChart.timeScale().fitContent();
+    subChart.timeScale().fitContent();
+
+    // Sync timeScale pan/zoom
+    let isSyncing = false;
+    mainChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (isSyncing || !range || !state.subChart) return;
+      isSyncing = true;
+      state.subChart.timeScale().setVisibleLogicalRange(range);
+      isSyncing = false;
+    });
+    subChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (isSyncing || !range || !state.mainChart) return;
+      isSyncing = true;
+      state.mainChart.timeScale().setVisibleLogicalRange(range);
+      isSyncing = false;
+    });
+
+    // Responsive ResizeObserver
+    state.chartResizeObserver = new ResizeObserver(() => {
+      if (state.mainChart && mainEl.clientWidth > 0) {
+        state.mainChart.applyOptions({ width: mainEl.clientWidth });
+      }
+      if (state.subChart && subEl.clientWidth > 0) {
+        state.subChart.applyOptions({ width: subEl.clientWidth });
+      }
+    });
+    state.chartResizeObserver.observe(mainEl);
+  }
+
+  // ==================== EVENT BINDINGS ====================
+  function bindEvents() {
+    // Navigation tabs
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        state.activeTab = tab;
+
+        document.querySelectorAll('.nav-tab').forEach((b) => {
+          const active = b.dataset.tab === tab;
+          b.classList.toggle('nav-tab-active', active);
+          b.classList.toggle('text-slate-400', !active);
+        });
+
+        $('tab-screener').classList.toggle('hidden', tab !== 'screener');
+        $('tab-portfolio').classList.toggle('hidden', tab !== 'portfolio');
+        $('tab-ai-radar').classList.toggle('hidden', tab !== 'ai-radar');
+
+        if (tab === 'portfolio' && !state.portfolioLoaded) loadPortfolioTab();
+        if (tab === 'ai-radar' && !state.aiRadarLoaded) loadAiRadarTab();
+      });
+    });
+
+    // Trade Date change & Refresh
+    $('tradeDateSelect').addEventListener('change', (e) => {
+      state.selectedDate = e.target.value;
+      loadDateData(state.selectedDate);
+    });
+
+    $('refreshBtn').addEventListener('click', () => {
+      if (state.activeTab === 'screener') loadDateData(state.selectedDate);
+      else if (state.activeTab === 'portfolio') loadPortfolioTab();
+      else if (state.activeTab === 'ai-radar') loadAiRadarTab();
+    });
+
+    // Quick Presets
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.activePreset = btn.dataset.preset;
+        document.querySelectorAll('.preset-btn').forEach((b) => {
+          b.classList.toggle('preset-pill-active', b.dataset.preset === state.activePreset);
+        });
+        applyFiltersAndRender();
+      });
+    });
+
+    // Filters (debounced for text/number inputs, immediate for selects/checkboxes)
+    const debouncedFilter = debounce(applyFiltersAndRender, 150);
+    ['filter-search', 'filter-min-turnover', 'filter-rsi-min', 'filter-rsi-max',
+      'filter-price-min', 'filter-price-max', 'filter-vol-surge-min', 'filter-days-cross-max', 'filter-min-vi']
+      .forEach((id) => $(id)?.addEventListener('input', debouncedFilter));
+
+    ['filter-sector', 'filter-hide-excluded', 'filter-equity-only', 'filter-trend',
+      'filter-zone', 'filter-signal', 'filter-dual-macd', 'filter-above-ema20', 'filter-ema20-50', 'filter-ema50-200']
+      .forEach((id) => $(id)?.addEventListener('change', applyFiltersAndRender));
+
+    $('toggle-advanced-btn').addEventListener('click', () => {
+      $('advanced-filters-panel').classList.toggle('hidden');
+    });
+
+    $('save-custom-preset-btn').addEventListener('click', saveCustomFilterPreset);
+    $('load-custom-preset-btn').addEventListener('click', loadCustomFilterPreset);
+    $('reset-filters-btn').addEventListener('click', resetAllFilters);
+    $('export-csv-btn').addEventListener('click', exportCsv);
+
+    // Table sorting
+    document.querySelectorAll('.sort-th').forEach((th) => {
+      th.addEventListener('click', () => {
+        const col = th.dataset.sort;
+        if (state.sortCol === col) {
+          state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+        } else {
+          state.sortCol = col;
+          state.sortDir = col === 'symbol' ? 'asc' : 'desc';
+        }
+        applyFiltersAndRender();
+      });
+    });
+
+    // Delegated clicks for Screener Table, Portfolio, AI Radar, and Top Movers Chips
+    $('screener-tbody').addEventListener('click', (e) => {
+      const starBtn = e.target.closest('[data-star-symbol]');
+      if (starBtn) {
+        e.stopPropagation();
+        toggleWatchlist(starBtn.dataset.starSymbol);
+        return;
+      }
+      const row = e.target.closest('tr[data-symbol]');
+      if (row) openStockDrawer(row.dataset.symbol);
+    });
+
+    const delegateOpenSymbol = (containerId) => {
+      $(containerId)?.addEventListener('click', (e) => {
+        const el = e.target.closest('[data-symbol], [data-open-symbol]');
+        if (!el) return;
+        const sym = el.dataset.symbol || el.dataset.openSymbol;
+        if (sym) openStockDrawer(sym);
+      });
+    };
+
+    delegateOpenSymbol('top-vol-surge-chips');
+    delegateOpenSymbol('top-macd-accel-chips');
+    delegateOpenSymbol('portfolio-tbody');
+    delegateOpenSymbol('autobuy-tbody');
+    delegateOpenSymbol('ai-history-tbody');
+
+    // AI Radar filters
+    $('ai-days-select').addEventListener('change', loadAiRadarTab);
+    $('ai-decision-select').addEventListener('change', loadAiRadarTab);
+
+    // Drawer controls
+    $('drawer-close-btn').addEventListener('click', closeStockDrawer);
+    $('stock-drawer-backdrop').addEventListener('click', closeStockDrawer);
+    $('drawer-star-btn').addEventListener('click', () => toggleWatchlist(state.drawerSymbol));
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.drawerSymbol) {
+        closeStockDrawer();
+      }
+    });
+
+    // Chart timeframe buttons
+    document.querySelectorAll('.tf-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tf = Number(btn.dataset.tf);
+        state.chartTimeframe = tf;
+        document.querySelectorAll('.tf-btn').forEach((b) => {
+          const active = Number(b.dataset.tf) === tf;
+          b.className = `tf-btn px-2.5 py-1 rounded text-xs font-mono-num ${active ? 'bg-emerald-500/20 text-emerald-400 font-semibold' : 'text-slate-400 hover:text-white'}`;
+        });
+        if (state.drawerSymbol) {
+          try {
+            const chartData = await fetchJson(`/api/stocks/${encodeURIComponent(state.drawerSymbol)}/chart?days=${tf}`);
+            state.chartCandles = (chartData.candles || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+            renderCharts();
+          } catch (err) {
+            console.error('Timeframe fetch error:', err);
+          }
+        }
+      });
+    });
+
+    // Chart overlay toggles
+    ['toggle-ema20', 'toggle-ema50', 'toggle-ema200', 'toggle-bb'].forEach((id) => {
+      $(id).addEventListener('change', renderCharts);
+    });
+
+    // Sub-chart toggle
+    document.querySelectorAll('.subchart-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.subChartMode = btn.dataset.sub;
+        document.querySelectorAll('.subchart-btn').forEach((b) => {
+          const active = b.dataset.sub === state.subChartMode;
+          b.className = `subchart-btn px-2.5 py-1 rounded text-xs font-medium ${active ? 'bg-emerald-500/20 text-emerald-400' : 'text-slate-400 hover:text-white'}`;
+        });
+        renderCharts();
+      });
+    });
+
+    // Trade Plan Calculator inputs
+    ['calc-budget', 'calc-risk-pct', 'calc-atr-mult', 'calc-entry'].forEach((id) => {
+      $(id).addEventListener('input', recalculateTradePlan);
+    });
+  }
+
+  // ==================== BOOT ====================
+  document.addEventListener('DOMContentLoaded', init);
+})();

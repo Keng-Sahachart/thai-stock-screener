@@ -1,0 +1,118 @@
+/* Thai Stock Screener — Dark Trading Theme */
+:root {
+  color-scheme: dark;
+  --bg-base: #0b1120;
+  --bg-surface: #0f172a;
+  --bg-elevated: #1e293b;
+  --border-subtle: #1e293b;
+}
+
+html, body {
+  background-color: var(--bg-base);
+  color: #e2e8f0;
+  font-family: 'Inter', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b1120;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Sticky Table Header */
+.screener-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid #1e293b;
+  user-select: none;
+}
+
+.screener-table tbody tr {
+  transition: background-color 120ms ease;
+}
+
+.screener-table tbody tr:hover {
+  background-color: rgba(30, 41, 59, 0.65);
+}
+
+/* Slide-over Drawer */
+#stock-drawer {
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#stock-drawer.drawer-closed {
+  transform: translateX(100%);
+}
+
+#stock-drawer.drawer-open {
+  transform: translateX(0);
+}
+
+#stock-drawer-backdrop {
+  transition: opacity 200ms ease;
+}
+
+/* Subtle loading shimmer */
+@keyframes pulse-subtle {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+
+.skeleton {
+  animation: pulse-subtle 1.4s ease-in-out infinite;
+  background-color: #1e293b;
+  border-radius: 0.375rem;
+}
+
+/* Dark form inputs consistency */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  opacity: 0.4;
+}
+
+/* Active nav tab indicator */
+.nav-tab-active {
+  background-color: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+/* Active preset pill */
+.preset-pill-active {
+  background-color: #10b981;
+  color: #022c22;
+  border-color: #10b981;
+  font-weight: 600;
+}
+
+.preset-pill-active .preset-count {
+  background-color: rgba(2, 44, 34, 0.2);
+  color: #022c22;
+}
