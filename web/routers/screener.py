@@ -152,7 +152,7 @@ def get_overview(trade_date: Optional[date] = Query(default=None)):
 @router.get("/screener")
 def get_screener(
     trade_date: Optional[date] = Query(default=None),
-    preset: str = Query(default="all", pattern="^(all|uptrend|bot_picks|strong_vol|ai_top)$"),
+    preset: str = Query(default="all", pattern="^(all|uptrend|golden_cross|bot_picks|strong_vol|ai_top)$"),
 ):
     """Return enriched screener rows for a given trade_date."""
     excluded_set = {s.upper() for s in get_excluded_symbols()}
@@ -175,6 +175,8 @@ def get_screener(
         preset_clause = ""
         if preset == "uptrend":
             preset_clause = "AND i.trend_status = 'uptrend'"
+        elif preset == "golden_cross":
+            preset_clause = "AND m.last_signal_cross_type = 'GOLDEN_CROSS'"
         elif preset == "bot_picks":
             preset_clause = "AND b.symbol IS NOT NULL"
         elif preset == "strong_vol":

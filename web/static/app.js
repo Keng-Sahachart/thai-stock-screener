@@ -199,7 +199,7 @@
       await loadDateData(state.selectedDate);
     } catch (err) {
       console.error('Init error:', err);
-      $('screener-tbody').innerHTML = `<tr><td colspan="14" class="py-12 text-center text-rose-400">ไม่สามารถเชื่อมต่อ API ได้: ${escapeHtml(err.message)}</td></tr>`;
+      $('screener-tbody').innerHTML = `<tr><td colspan="15" class="py-12 text-center text-rose-400">ไม่สามารถเชื่อมต่อ API ได้: ${escapeHtml(err.message)}</td></tr>`;
     }
 
     if (window.lucide) lucide.createIcons();
@@ -246,7 +246,7 @@
       applyFiltersAndRender();
     } catch (err) {
       console.error('Load date error:', err);
-      $('screener-tbody').innerHTML = `<tr><td colspan="14" class="py-12 text-center text-rose-400">โหลดข้อมูลล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
+      $('screener-tbody').innerHTML = `<tr><td colspan="15" class="py-12 text-center text-rose-400">โหลดข้อมูลล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
     } finally {
       if (refreshIcon) refreshIcon.classList.remove('animate-spin');
     }
@@ -315,6 +315,8 @@
     switch (preset) {
       case 'uptrend':
         return item.trend_status === 'uptrend';
+      case 'golden_cross':
+        return item.last_signal_cross_type === 'GOLDEN_CROSS';
       case 'bot':
         return item.is_bot_pick === true;
       case 'strong_buy_vol':
@@ -337,7 +339,7 @@
   }
 
   function updatePresetCounts() {
-    const presets = ['uptrend', 'bot', 'strong_buy_vol', 'ai_top', 'watchlist', 'all'];
+    const presets = ['uptrend', 'golden_cross', 'bot', 'strong_buy_vol', 'ai_top', 'watchlist', 'all'];
     for (const p of presets) {
       const el = $(`preset-count-${p}`);
       if (el) {
@@ -363,6 +365,7 @@
       trend: $('filter-trend')?.value || '',
       zone: $('filter-zone')?.value || '',
       signal: $('filter-signal')?.value || '',
+      crossType: $('filter-cross-type')?.value || '',
       dualMacd: $('filter-dual-macd')?.value || '',
       priceMin: numVal('filter-price-min'),
       priceMax: numVal('filter-price-max'),
@@ -398,6 +401,7 @@
       if (f.trend && item.trend_status !== f.trend) return false;
       if (f.zone && item.market_zone !== f.zone) return false;
       if (f.signal && item.signal_validation_status !== f.signal) return false;
+      if (f.crossType && item.last_signal_cross_type !== f.crossType) return false;
       if (f.dualMacd && item.dual_macd_confluence !== f.dualMacd) return false;
 
       if (f.priceMin !== null && (!isNum(item.close) || Number(item.close) < f.priceMin)) return false;
@@ -478,10 +482,15 @@
           <td class="py-2.5 px-3 text-right font-mono-num ${isNum(r.vol_surge_ratio) && r.vol_surge_ratio >= 2 ? 'text-orange-400 font-semibold' : 'text-slate-300'}">${isNum(r.vol_surge_ratio) ? fmtNum(r.vol_surge_ratio, 2) + 'x' : '—'}</td>
           <td class="py-2.5 px-3">${renderTrendCell(r)}</td>
           <td class="py-2.5 px-3 text-right font-mono-num ${isNum(r.rsi14) && r.rsi14 >= 70 ? 'text-amber-400' : 'text-slate-300'}">${fmtNum(r.rsi14, 1)}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num ${chgColorClass(r.macd_12_26_9_hist)}">${fmtNum(r.macd_12_26_9_hist, 4)}</td>
           <td class="py-2.5 px-3 text-right font-mono-num ${chgColorClass(r.macd_12_26_9_hist_accel_pct)}">${fmtPct(r.macd_12_26_9_hist_accel_pct, 1)}</td>
           <td class="py-2.5 px-3">${renderZoneBadge(r.market_zone)}</td>
           <td class="py-2.5 px-3">${renderSignalBadge(r.signal_validation_status)}</td>
-          <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${isNum(r.days_since_signal_cross) ? fmtInt(r.days_since_signal_cross) : '—'}</td>
+          <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${
+            isNum(r.days_since_signal_cross)
+              ? `${r.last_signal_cross_type === 'GOLDEN_CROSS' ? '<span class="px-1 py-0.2 mr-1 rounded text-[10px] bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">GC</span>' : (r.last_signal_cross_type === 'DEAD_CROSS' ? '<span class="px-1 py-0.2 mr-1 rounded text-[10px] bg-rose-500/15 text-rose-400 border border-rose-500/30">DC</span>' : '')}${fmtInt(r.days_since_signal_cross)}d`
+              : '—'
+          }</td>
           <td class="py-2.5 px-3 text-right font-mono-num ${isNum(r.value_score) && r.value_score >= 70 ? 'text-emerald-400 font-semibold' : 'text-slate-300'}">${fmtNum(r.value_score, 1)}</td>
           <td class="py-2.5 px-3">${renderAiVerdictCell(r)}</td>
         </tr>
@@ -502,6 +511,12 @@
         th.classList.remove('text-emerald-400');
       }
     });
+    const quickSort = $('quick-sort-select');
+    if (quickSort) {
+      const val = `${state.sortCol}:${state.sortDir}`;
+      const hasOption = Array.from(quickSort.options).some((o) => o.value === val);
+      if (hasOption) quickSort.value = val;
+    }
   }
 
   // ==================== CUSTOM FILTER PRESET & CSV ====================
@@ -517,6 +532,7 @@
       trend: $('filter-trend').value,
       zone: $('filter-zone').value,
       signal: $('filter-signal').value,
+      crossType: $('filter-cross-type').value,
       dualMacd: $('filter-dual-macd').value,
       priceMin: $('filter-price-min').value,
       priceMax: $('filter-price-max').value,
@@ -546,6 +562,7 @@
       $('filter-trend').value = d.trend || '';
       $('filter-zone').value = d.zone || '';
       $('filter-signal').value = d.signal || '';
+      $('filter-cross-type').value = d.crossType || '';
       $('filter-dual-macd').value = d.dualMacd || '';
       $('filter-price-min').value = d.priceMin || '';
       $('filter-price-max').value = d.priceMax || '';
@@ -582,6 +599,7 @@
     $('filter-trend').value = '';
     $('filter-zone').value = '';
     $('filter-signal').value = '';
+    $('filter-cross-type').value = '';
     $('filter-dual-macd').value = '';
     $('filter-price-min').value = '';
     $('filter-price-max').value = '';
@@ -600,8 +618,8 @@
 
     const cols = [
       'symbol', 'short_name', 'sector', 'close', 'chg_pct', 'turnover_mb', 'vol_surge_ratio',
-      'trend_status', 'rsi14', 'macd_12_26_9_hist_accel_pct', 'market_zone',
-      'signal_validation_status', 'days_since_signal_cross', 'value_score', 'ai_decision', 'ai_confidence'
+      'trend_status', 'rsi14', 'macd_12_26_9_hist', 'macd_12_26_9_hist_accel_pct', 'market_zone',
+      'signal_validation_status', 'last_signal_cross_type', 'days_since_signal_cross', 'value_score', 'ai_decision', 'ai_confidence'
     ];
     const esc = (v) => {
       if (v === null || v === undefined) return '';
@@ -1295,6 +1313,16 @@
       });
     });
 
+    // Quick Sort Select
+    $('quick-sort-select')?.addEventListener('change', (e) => {
+      const [col, dir] = (e.target.value || '').split(':');
+      if (col) {
+        state.sortCol = col;
+        state.sortDir = dir === 'asc' ? 'asc' : 'desc';
+        applyFiltersAndRender();
+      }
+    });
+
     // Filters (debounced for text/number inputs, immediate for selects/checkboxes)
     const debouncedFilter = debounce(applyFiltersAndRender, 150);
     ['filter-search', 'filter-min-turnover', 'filter-rsi-min', 'filter-rsi-max',
@@ -1302,7 +1330,7 @@
       .forEach((id) => $(id)?.addEventListener('input', debouncedFilter));
 
     ['filter-sector', 'filter-hide-excluded', 'filter-equity-only', 'filter-trend',
-      'filter-zone', 'filter-signal', 'filter-dual-macd', 'filter-above-ema20', 'filter-ema20-50', 'filter-ema50-200']
+      'filter-zone', 'filter-signal', 'filter-cross-type', 'filter-dual-macd', 'filter-above-ema20', 'filter-ema20-50', 'filter-ema50-200']
       .forEach((id) => $(id)?.addEventListener('change', applyFiltersAndRender));
 
     $('toggle-advanced-btn').addEventListener('click', () => {
