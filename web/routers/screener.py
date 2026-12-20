@@ -176,7 +176,11 @@ def get_screener(
         if preset == "uptrend":
             preset_clause = "AND i.trend_status = 'uptrend'"
         elif preset == "golden_cross":
-            preset_clause = "AND m.last_signal_cross_type = 'GOLDEN_CROSS'"
+            preset_clause = (
+                "AND m.last_signal_cross_type = 'GOLDEN_CROSS' "
+                "AND i.trend_status = 'uptrend' "
+                "AND m.macd_12_26_9 > 0"
+            )
         elif preset == "bot_picks":
             preset_clause = "AND b.symbol IS NOT NULL"
         elif preset == "strong_vol":

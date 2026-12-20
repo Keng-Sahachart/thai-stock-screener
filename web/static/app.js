@@ -513,7 +513,12 @@
       case 'uptrend':
         return item.trend_status === 'uptrend';
       case 'golden_cross':
-        return item.last_signal_cross_type === 'GOLDEN_CROSS';
+        return (
+          item.last_signal_cross_type === 'GOLDEN_CROSS' &&
+          item.trend_status === 'uptrend' &&
+          isNum(item.macd_12_26_9) &&
+          Number(item.macd_12_26_9) > 0
+        );
       case 'bot':
         return item.is_bot_pick === true;
       case 'strong_buy_vol':
