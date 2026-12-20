@@ -35,6 +35,7 @@ class AgyPi5Provider(BaseAIProvider):
         self.password = os.getenv("pi_password") or os.getenv("posql_password") or "P@ssw0rd@19"
         self.plink_path = self.config.get("plink_path", "C:\\Program Files\\PuTTY\\plink.exe")
         self.agy_binary = self.config.get("agy_binary", "/home/keng/.local/bin/agy")
+        self.model = (self.config.get("model") or "").strip()
         self.timeout_sec = self.config.get("timeout_sec", 60)
         self.max_retries = max(0, int(self.config.get("max_retries", 2)))
 
@@ -95,7 +96,7 @@ class AgyPi5Provider(BaseAIProvider):
                 cmd = [
                     self.agy_binary,
                     "--output-format", "json",
-                    "--effort", "low",
+                    *(["--model", self.model] if self.model else ["--effort", "low"]),
                     "--dangerously-skip-permissions",
                     "--disable-slash-commands"
                 ]
@@ -169,12 +170,13 @@ class AgyPi5Provider(BaseAIProvider):
 
             else:
                 # รันอยู่บน Windows Dev PC: สั่งงานข้ามเครื่องไปยัง Pi 5 ผ่าน Plink
+                model_flag = f"--model {self.model}" if self.model else "--effort low"
                 cmd = [
                     self.plink_path,
                     "-batch",
                     "-pw", self.password,
                     f"{self.user}@{self.host}",
-                    f"{self.agy_binary} --output-format json --effort low --dangerously-skip-permissions --disable-slash-commands"
+                    f"{self.agy_binary} --output-format json {model_flag} --dangerously-skip-permissions --disable-slash-commands"
                 ]
 
                 with open(temp_path, "r", encoding="utf-8") as stdin_f:
@@ -251,12 +253,12 @@ class AgyPi5Provider(BaseAIProvider):
     def _resolve_account_email(self, access_token: str, id_token: str = None, token_data: dict = None) -> str:
         """ตรวจสอบและดึง Email จริงของบัญชี Google จาก Token"""
         if token_data and isinstance(token_data, dict):
-            for k in ("email", "user_email", "account"):
+            for k in ("id_token_email", "email", "user_email", "account"):
                 if token_data.get(k):
                     return token_data[k]
             tok = token_data.get("token", {})
             if isinstance(tok, dict):
-                for k in ("email", "user_email", "account"):
+                for k in ("id_token_email", "email", "user_email", "account"):
                     if tok.get(k):
                         return tok[k]
 
@@ -302,6 +304,42 @@ class AgyPi5Provider(BaseAIProvider):
 
         return None
 
+    @staticmethod
+    def _parse_iso_datetime(time_str: str):
+        """แปลง ISO Timestamp (รองรับ nanoseconds) เป็น timezone-aware datetime"""
+        if not time_str or "T" not in time_str:
+            return None
+        try:
+            import re
+            normalized = re.sub(r"\.(\d{6})\d+", r".\1", time_str.strip())
+            if normalized.endswith("Z"):
+                normalized = normalized[:-1] + "+00:00"
+            dt = datetime.datetime.fromisoformat(normalized)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return dt
+        except Exception:
+            return None
+
+    @staticmethod
+    def _detect_active_model() -> str:
+        """ดึงชื่อโมเดล AI จริงที่ agy ใช้งานล่าสุดจาก cli.log"""
+        cli_log_path = os.path.expanduser("~/.gemini/antigravity-cli/cli.log")
+        if os.path.exists(cli_log_path):
+            try:
+                import re
+                with open(cli_log_path, "r", encoding="utf-8", errors="ignore") as lf:
+                    content = lf.read()
+                labels = re.findall(r'Propagating selected model override to backend:\s*label="([^"]+)"', content)
+                if labels:
+                    return labels[-1].strip()
+                resolved = re.findall(r"Resolving model\s+([^\s]+)", content)
+                if resolved:
+                    return resolved[-1].strip()
+            except Exception:
+                pass
+        return "Default (ตามการตั้งค่า agy CLI)"
+
     def _fetch_local_status(self) -> dict:
         """ประมวลผลดึงสถานะโดยตรงจาก Local File และ CloudCode API บน Pi 5"""
         status_info = {
@@ -310,10 +348,11 @@ class AgyPi5Provider(BaseAIProvider):
             "account": "กำลังตรวจสอบบัญชี...",
             "tier": "Gemini Code Assist (Standard Tier)",
             "tier_desc": "Unlimited coding & analysis assistant with Gemini models",
-            "model": "Gemini 3.8 Flash (High)",
+            "model": self.model or self._detect_active_model(),
             "cloudcode_connected": False,
             "latency_ms": 0,
             "token_valid": False,
+            "token_expired": False,
             "token_expiry": None,
             "token_expiry_formatted": "-",
             "today_requests": 0,
@@ -328,8 +367,12 @@ class AgyPi5Provider(BaseAIProvider):
             "last_usage": None
         }
 
-        # 1. ตรวจสอบ OAuth Token
-        token_file = os.path.expanduser("~/.gemini/antigravity-cli/antigravity-oauth-token")
+        # 1. ตรวจสอบ OAuth Token (รองรับไฟล์ unified ใหม่ของ agy ก่อน แล้ว fallback ไปไฟล์เดิม)
+        token_candidates = [
+            os.path.expanduser("~/.gemini/antigravity-cli/antigravity-oauth-token-unified"),
+            os.path.expanduser("~/.gemini/antigravity-cli/antigravity-oauth-token"),
+        ]
+        token_file = next((p for p in token_candidates if os.path.exists(p)), token_candidates[0])
         access_token = None
         id_token = None
         tdata = {}
@@ -338,12 +381,24 @@ class AgyPi5Provider(BaseAIProvider):
                 with open(token_file, "r", encoding="utf-8") as tf:
                     tdata = json.load(tf)
                 tok_info = tdata.get("token", {})
+                if not isinstance(tok_info, dict):
+                    tok_info = {}
                 access_token = tok_info.get("access_token") or tdata.get("access_token")
                 id_token = tok_info.get("id_token") or tdata.get("id_token")
                 expiry_str = tok_info.get("expiry") or tdata.get("expiry")
                 status_info["token_expiry"] = expiry_str
                 status_info["token_expiry_formatted"] = self._format_thai_time(expiry_str)
-                status_info["token_valid"] = bool(access_token)
+
+                expiry_dt = self._parse_iso_datetime(expiry_str)
+                is_expired = False
+                if expiry_dt is not None:
+                    now_utc = datetime.datetime.now(datetime.timezone.utc)
+                    is_expired = now_utc >= expiry_dt.astimezone(datetime.timezone.utc)
+                status_info["token_expired"] = is_expired
+                status_info["token_valid"] = bool(access_token) and not is_expired
+
+                if tdata.get("tier_display_name"):
+                    status_info["tier"] = tdata["tier_display_name"]
             except Exception as e:
                 status_info["token_error"] = str(e)
 
@@ -408,7 +463,10 @@ class AgyPi5Provider(BaseAIProvider):
                         status_info["tier_desc"] = allowed[0].get("description", status_info["tier_desc"])
             except Exception as ce:
                 status_info["cloudcode_error"] = str(ce)
-                status_info["status"] = "ERROR"
+                if status_info.get("token_expired") and "401" in str(ce):
+                    status_info["status"] = "TOKEN_EXPIRED"
+                else:
+                    status_info["status"] = "ERROR"
 
         # 3. ดึงสถิติคำสั่งสะสมจาก conversation_summaries.db
         db_path = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
@@ -515,6 +573,10 @@ class AgyPi5Provider(BaseAIProvider):
             return "-"
         try:
             if "T" in time_str:
+                dt = AgyPi5Provider._parse_iso_datetime(time_str)
+                if dt is not None:
+                    dt_ict = dt.astimezone(datetime.timezone(datetime.timedelta(hours=7)))
+                    return dt_ict.strftime("%Y-%m-%d %H:%M:%S")
                 dt = datetime.datetime.fromisoformat(time_str)
                 return dt.strftime("%Y-%m-%d %H:%M:%S")
             elif "+00:00" in time_str:

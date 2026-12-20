@@ -44,6 +44,7 @@
                 "user": "keng",
                 "plink_path": "C:\\Program Files\\PuTTY\\plink.exe",
                 "agy_binary": "/home/keng/.local/bin/agy",
+                "model": "gemini-helium-medium",
                 "timeout_sec": 240
             },
             "gemini_api": {

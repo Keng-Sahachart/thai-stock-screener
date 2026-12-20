@@ -1104,9 +1104,17 @@ async def cmd_ai_credit(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             return
 
-        is_online = (status_info.get("status") == "ONLINE")
-        conn_emoji = "🟢" if is_online else "🔴"
-        conn_text = "เชื่อมต่อสำเร็จ (Online)" if is_online else "การเชื่อมต่อขัดข้อง (Offline)"
+        ai_state = status_info.get("status")
+        is_online = (ai_state == "ONLINE")
+        if is_online:
+            conn_emoji = "🟢"
+            conn_text = "เชื่อมต่อสำเร็จ (Online)"
+        elif ai_state == "TOKEN_EXPIRED":
+            conn_emoji = "🟡"
+            conn_text = "Token หมดอายุ (รอ agy ต่ออายุรอบถัดไป)"
+        else:
+            conn_emoji = "🔴"
+            conn_text = "การเชื่อมต่อขัดข้อง (Offline)"
         latency = status_info.get("latency_ms", 0)
 
         weekly_reqs = status_info.get("weekly_requests", 0)
@@ -1131,7 +1139,7 @@ async def cmd_ai_credit(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"👤 <b>บัญชีที่เข้าสู่ระบบ:</b> <code>{account_name}</code>\n"
             f"💳 <b>แพ็กเกจบัญชี:</b> <b>{status_info.get('tier', 'Gemini Code Assist')}</b>\n"
             f"🎁 <b>โควตารายสัปดาห์ (Rolling 7D):</b> {quota_badge}{reset_note}\n"
-            f"🧠 <b>โมเดล AI หลัก:</b> <code>{status_info.get('model', 'Gemini 3.8 Flash (High)')}</code>\n"
+            f"🧠 <b>โมเดล AI หลัก:</b> <code>{status_info.get('model', 'Default (ตามการตั้งค่า agy CLI)')}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "📊 <b>สถิติการใช้งานคำขอ (Requests):</b>\n"
             f"• บัญชีนี้ใช้ไป: <b>{acc_weekly:,} ครั้ง</b> (~50 ครั้ง/สัปดาห์)\n"
@@ -1154,9 +1162,16 @@ async def cmd_ai_credit(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"(In: {u.get('input_tokens', 0):,} | Out: {u.get('output_tokens', 0):,})\n"
             )
 
+        if status_info.get("token_valid"):
+            token_badge = "🟢 Valid"
+        elif status_info.get("token_expired"):
+            token_badge = "🟡 Expired (รอ agy refresh)"
+        else:
+            token_badge = "🔴 Invalid / Missing"
+
         msg += (
             f"\n🕒 <b>เรียกใช้ล่าสุด:</b> {status_info.get('last_request_time', '-')}\n"
-            f"🔑 <b>OAuth Token:</b> 🟢 Valid (หมดอายุ: {status_info.get('token_expiry_formatted', '-')})\n"
+            f"🔑 <b>OAuth Token:</b> {token_badge} (หมดอายุ: {status_info.get('token_expiry_formatted', '-')})\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "💡 <i>Tip: ใช้คำสั่ง /ai_scan เพื่อวิเคราะห์หุ้น 3 มิติได้ตลอดเวลา</i>"
         )
