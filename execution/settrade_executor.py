@@ -25,7 +25,7 @@ ENV_PATH = ROOT_DIR / ".env"
 load_dotenv(dotenv_path=ENV_PATH)
 
 import initialApp as cfg
-from core.tick_utils import adjust_price_by_ticks
+from core.tick_utils import adjust_price_by_ticks, round_to_tick
 import update.update_Port_info as uport_info
 import update.updatePort as uport
 
@@ -115,6 +115,7 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
         is_fixed_price = (signal_id is None and target_price is not None and float(target_price) > 0)
 
     conn = None
+    buy_price = None
     try:
         acc_no = get_account_no()
         pin_to_use = get_pin()
@@ -132,7 +133,7 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
 
         if is_fixed_price and target_price and float(target_price) > 0:
             # กรณีที่ 1: คำสั่ง Fix ราคาตามที่ผู้ใช้กำหนด (เช่น /buy etc 200 0.76)
-            buy_price = round(float(target_price), 2)
+            buy_price = round_to_tick(float(target_price), mode="nearest")
             live_sl = round(float(stop_loss_plan), 4) if (stop_loss_plan and float(stop_loss_plan) > 0) else recalculate_stop_loss(buy_price, atr14)
         else:
             # กรณีที่ 2: อนุมัติจากสัญญาณ Auto-Scanner หรือคำสั่งที่ต้องการราคาตลาดสด
@@ -254,7 +255,7 @@ def execute_real_buy(signal_id: int, symbol: str, volume: int, target_price: flo
     except Exception as e:
         if conn is not None:
             conn.rollback()
-        print(f"[SETTRADE BUY ERROR] {e}")
+        print(f"[SETTRADE BUY ERROR] {symbol} @ {buy_price}: {e}")
         return {"success": False, "error": str(e)}
     finally:
         if conn is not None:
@@ -278,6 +279,7 @@ def execute_real_sell(symbol: str, volume: int, exit_price: float, exit_reason: 
         return {"success": False, "error": err_msg}
 
     conn = None
+    final_sell_price = None
     try:
         investor = Investor(**cfg.args_Investor)
         equity = investor.Equity(account_no=acc_no)
@@ -378,7 +380,7 @@ def execute_real_sell(symbol: str, volume: int, exit_price: float, exit_reason: 
     except Exception as e:
         if conn is not None:
             conn.rollback()
-        print(f"[SETTRADE SELL ERROR] {e}")
+        print(f"[SETTRADE SELL ERROR] {symbol} @ {final_sell_price}: {e}")
         return {"success": False, "error": str(e)}
     finally:
         if conn is not None:
