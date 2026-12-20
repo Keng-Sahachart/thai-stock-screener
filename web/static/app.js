@@ -755,8 +755,32 @@
   }
 
   // ==================== CUSTOM FILTER PRESET & CSV ====================
+  let _presetBtnTimer = null;
+  function flashButtonLabel(btnId, tempText, durationMs = 1500, isError = false) {
+    const btn = $(btnId);
+    if (!btn) return;
+    const label = btn.querySelector('span');
+    if (!label) return;
+    if (!btn.dataset.origLabel) {
+      btn.dataset.origLabel = label.textContent;
+    }
+    label.textContent = tempText;
+    btn.classList.toggle('text-emerald-400', !isError);
+    btn.classList.toggle('text-rose-400', isError);
+    btn.classList.remove('text-amber-300');
+    clearTimeout(_presetBtnTimer);
+    _presetBtnTimer = setTimeout(() => {
+      label.textContent = btn.dataset.origLabel;
+      btn.classList.remove('text-emerald-400', 'text-rose-400');
+      btn.classList.add('text-amber-300');
+    }, durationMs);
+  }
+
   function saveCustomFilterPreset() {
     const data = {
+      activePreset: state.activePreset,
+      sortCol: state.sortCol,
+      sortDir: state.sortDir,
       search: $('filter-search').value,
       sector: $('filter-sector').value,
       minTurnover: $('filter-min-turnover').value,
@@ -786,8 +810,10 @@
       body: JSON.stringify({ filter: data }),
     }).then((res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status} (/api/preferences/custom-filter)`);
+      flashButtonLabel('save-custom-preset-btn', 'บันทึกแล้ว ✓', 1800, false);
     }).catch((e) => {
       console.error('Failed to save custom filter to server:', e);
+      flashButtonLabel('save-custom-preset-btn', 'บันทึกไม่สำเร็จ', 2200, true);
     });
   }
 
@@ -795,6 +821,16 @@
     const d = state.customFilter;
     if (!d) return;
     try {
+      if (d.activePreset && VALID_PRESETS.has(d.activePreset)) {
+        applyPresetUi(d.activePreset);
+      }
+      if (d.sortCol) {
+        state.sortCol = d.sortCol;
+      }
+      if (d.sortDir === 'asc' || d.sortDir === 'desc') {
+        state.sortDir = d.sortDir;
+      }
+      updateSortIcons();
       $('filter-search').value = d.search || '';
       $('filter-sector').value = d.sector || '';
       $('filter-min-turnover').value = d.minTurnover || '';
@@ -816,6 +852,7 @@
       $('filter-ema20-50').checked = d.ema20_50 ?? false;
       $('filter-ema50-200').checked = d.ema50_200 ?? false;
       applyFiltersAndRender();
+      flashButtonLabel('load-custom-preset-btn', 'โหลดแล้ว ✓', 1200, false);
     } catch (e) {
       console.error('Failed to load custom filter:', e);
     }
