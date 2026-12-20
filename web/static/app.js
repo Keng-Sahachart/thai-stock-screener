@@ -1485,6 +1485,9 @@
     }
     recalculateTradePlan();
 
+    // Manual Buy Order Form init
+    initManualOrderForm(snap);
+
     // Portfolio Position
     const portBody = $('drawer-portfolio-body');
     if (pos) {
@@ -2053,6 +2056,214 @@
     ['calc-budget', 'calc-risk-pct', 'calc-atr-mult', 'calc-entry'].forEach((id) => {
       $(id).addEventListener('input', recalculateTradePlan);
     });
+
+    // Manual Buy Order Form handlers
+    ['order-price', 'order-volume'].forEach((id) => {
+      $(id)?.addEventListener('input', updateOrderEstimatedCost);
+    });
+    $('btn-order-vol-minus')?.addEventListener('click', () => adjustOrderVolume(-100));
+    $('btn-order-vol-plus')?.addEventListener('click', () => adjustOrderVolume(100));
+    $('btn-order-use-plan')?.addEventListener('click', applyTradePlanToOrderForm);
+    $('btn-order-submit')?.addEventListener('click', openOrderConfirmStep);
+    $('btn-order-confirm-no')?.addEventListener('click', resetOrderConfirmStep);
+    $('btn-order-confirm-yes')?.addEventListener('click', submitManualBuyOrder);
+  }
+
+  // ==================== MANUAL BUY ORDER FORM ====================
+  let orderContextCache = { fee_buffer_pct: 0.0025, mode: 'DRY_RUN', is_dry_run: true };
+
+  function updateOrderEstimatedCost() {
+    const price = Number($('order-price')?.value || 0);
+    const vol = Number($('order-volume')?.value || 0);
+    const fee = Number(orderContextCache.fee_buffer_pct ?? 0.0025);
+    const el = $('order-est-cost');
+    if (!el) return;
+    if (price > 0 && vol > 0) {
+      const est = price * vol * (1 + fee);
+      el.textContent = `฿${fmtNum(est, 2)}`;
+    } else {
+      el.textContent = '—';
+    }
+  }
+
+  function adjustOrderVolume(delta) {
+    const el = $('order-volume');
+    if (!el) return;
+    const cur = Number(el.value || 100);
+    const next = Math.max(100, Math.round((cur + delta) / 100) * 100);
+    el.value = next;
+    updateOrderEstimatedCost();
+  }
+
+  function applyTradePlanToOrderForm() {
+    const entry = Number($('calc-entry')?.value || 0);
+    if (entry > 0 && $('order-price')) {
+      $('order-price').value = entry.toFixed(2);
+    }
+    const sharesText = ($('calc-out-shares')?.textContent || '').replace(/[^\d]/g, '');
+    const shares = parseInt(sharesText, 10);
+    if (shares >= 100 && $('order-volume')) {
+      $('order-volume').value = Math.floor(shares / 100) * 100;
+    }
+    const slText = ($('calc-out-sl')?.textContent || '').replace(/[^\d.]/g, '');
+    const sl = parseFloat(slText);
+    if (sl > 0 && $('order-sl')) {
+      $('order-sl').value = sl.toFixed(2);
+    }
+    resetOrderConfirmStep();
+    updateOrderEstimatedCost();
+  }
+
+  function resetOrderConfirmStep() {
+    $('order-action-default')?.classList.remove('hidden');
+    $('order-action-confirm')?.classList.add('hidden');
+  }
+
+  function openOrderConfirmStep() {
+    const sym = state.drawerSymbol;
+    const price = Number($('order-price')?.value || 0);
+    const vol = parseInt($('order-volume')?.value || '0', 10);
+    const resEl = $('order-result-banner');
+    if (!sym || price <= 0 || vol < 100 || vol % 100 !== 0) {
+      if (resEl) {
+        resEl.className = 'rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200';
+        resEl.textContent = 'กรุณากรอกราคาและจำนวนหุ้นให้ถูกต้อง (จำนวนต้องเป็นทวีคูณของ 100)';
+      }
+      return;
+    }
+    if (resEl) resEl.className = 'hidden';
+    const modeLabel = orderContextCache.mode || 'DRY_RUN';
+    const labelEl = $('order-confirm-label');
+    if (labelEl) {
+      labelEl.textContent = `ยืนยันซื้อ [${modeLabel}] ${sym} ${fmtInt(vol)} หุ้น @ ฿${price.toFixed(2)}?`;
+    }
+    $('order-action-default')?.classList.add('hidden');
+    $('order-action-confirm')?.classList.remove('hidden');
+  }
+
+  async function loadOrderContext(symbol) {
+    if (!symbol) return;
+    try {
+      const ctx = await fetchJson(`/api/orders/context?symbol=${encodeURIComponent(symbol)}`);
+      if (state.drawerSymbol !== symbol) return;
+      orderContextCache = ctx;
+
+      const modeBadge = $('order-mode-badge');
+      if (modeBadge) {
+        if (ctx.is_dry_run) {
+          modeBadge.textContent = 'DRY_RUN';
+          modeBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/40';
+        } else {
+          modeBadge.textContent = 'LIVE (เงินจริง)';
+          modeBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/40';
+        }
+      }
+
+      const mktBadge = $('order-market-badge');
+      if (mktBadge) {
+        mktBadge.textContent = ctx.is_market_open ? 'ตลาดเปิด' : (ctx.market_reason || 'ตลาดปิด');
+        mktBadge.className = ctx.is_market_open
+          ? 'px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
+          : 'px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-400';
+      }
+
+      if ($('order-line-avail')) $('order-line-avail').textContent = `฿${fmtNum(ctx.line_available, 2)}`;
+      if ($('order-quota-trades')) $('order-quota-trades').textContent = `${fmtInt(ctx.trade_count_today)} / ${fmtInt(ctx.max_trades_per_day)} ไม้`;
+      if ($('order-quota-budget')) $('order-quota-budget').textContent = `฿${fmtNum(ctx.spent_today, 0)} / ฿${fmtNum(ctx.max_amount_per_day_thb, 0)}`;
+
+      const warnEl = $('order-pending-warning');
+      if (warnEl) {
+        if (ctx.pending_orders && ctx.pending_orders.length > 0) {
+          const lines = ctx.pending_orders.map((o) =>
+            `#${escapeHtml(o.broker_order_no || o.order_id)} (${fmtInt(o.volume)} หุ้น @ ฿${fmtNum(o.target_price, 2)} [${escapeHtml(o.status)}])`
+          ).join(' • ');
+          warnEl.textContent = `⚠️ มีคำสั่งซื้อ ${symbol} ค้างรออยู่แล้ว: ${lines}`;
+          warnEl.classList.remove('hidden');
+        } else {
+          warnEl.classList.add('hidden');
+        }
+      }
+      updateOrderEstimatedCost();
+    } catch (err) {
+      console.error('Order context fetch error:', err);
+    }
+  }
+
+  function initManualOrderForm(snap) {
+    resetOrderConfirmStep();
+    const resEl = $('order-result-banner');
+    if (resEl) resEl.className = 'hidden';
+
+    if ($('order-price') && isNum(snap.close)) {
+      $('order-price').value = Number(snap.close).toFixed(2);
+    }
+    if ($('order-volume')) {
+      $('order-volume').value = 100;
+    }
+    const slText = ($('calc-out-sl')?.textContent || '').replace(/[^\d.]/g, '');
+    const sl = parseFloat(slText);
+    if ($('order-sl')) {
+      $('order-sl').value = sl > 0 ? sl.toFixed(2) : '';
+    }
+    updateOrderEstimatedCost();
+    if (snap.symbol) {
+      loadOrderContext(snap.symbol);
+    }
+  }
+
+  async function submitManualBuyOrder() {
+    const sym = state.drawerSymbol;
+    const price = Number($('order-price')?.value || 0);
+    const volume = parseInt($('order-volume')?.value || '0', 10);
+    const slRaw = $('order-sl')?.value?.trim();
+    const stop_loss = slRaw ? Number(slRaw) : null;
+    const atr14 = isNum(state.drawerData?.snapshot?.atr14) ? Number(state.drawerData.snapshot.atr14) : null;
+
+    const yesBtn = $('btn-order-confirm-yes');
+    const resEl = $('order-result-banner');
+    if (yesBtn) {
+      yesBtn.disabled = true;
+      yesBtn.textContent = 'กำลังส่ง...';
+    }
+
+    try {
+      const resp = await fetch('/api/orders/buy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: sym, volume, price, stop_loss, atr14 }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+
+      if (data.success) {
+        const tgNote = data.telegram_sent ? ' • แจ้งรายงานเข้า Telegram แล้ว ✓' : ' • (แจ้ง Telegram ไม่สำเร็จ)';
+        if (resEl) {
+          resEl.className = 'rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200';
+          resEl.textContent = `✅ ส่งคำสั่งซื้อสำเร็จ [${data.mode}] ${data.symbol} ${fmtInt(data.volume)} หุ้น @ ฿${fmtNum(data.buy_price, 2)} | SL: ฿${fmtNum(data.stop_loss, 2)} | Order #${data.broker_order_no}${tgNote}`;
+        }
+      } else {
+        const tgNote = data.telegram_sent ? ' • แจ้งเข้า Telegram แล้ว' : '';
+        if (resEl) {
+          resEl.className = 'rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200';
+          resEl.textContent = `❌ ส่งคำสั่งซื้อไม่สำเร็จ: ${data.error}${tgNote}`;
+        }
+      }
+      resetOrderConfirmStep();
+      loadOrderContext(sym);
+    } catch (err) {
+      if (resEl) {
+        resEl.className = 'rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200';
+        resEl.textContent = `❌ เกิดข้อผิดพลาด: ${err.message}`;
+      }
+      resetOrderConfirmStep();
+    } finally {
+      if (yesBtn) {
+        yesBtn.disabled = false;
+        yesBtn.textContent = 'ยืนยันซื้อ';
+      }
+    }
   }
 
   // ==================== BOOT ====================
