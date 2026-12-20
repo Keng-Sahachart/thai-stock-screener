@@ -17,10 +17,11 @@ class TestWebAPI(unittest.TestCase):
         cls._ctx.__exit__(None, None, None)
 
     def test_index_html_served(self):
-        resp = self.client.get("/")
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn("text/html", resp.headers.get("content-type", ""))
-        self.assertIn("Thai Stock Screener", resp.text)
+        for route in ("/", "/screener", "/portfolio", "/ai-radar", "/performance", "/stocks/ITC"):
+            resp = self.client.get(route)
+            self.assertEqual(resp.status_code, 200, f"Route failed: {route}")
+            self.assertIn("text/html", resp.headers.get("content-type", ""))
+            self.assertIn("Thai Stock Screener", resp.text)
 
     def test_overview(self):
         resp = self.client.get("/api/overview")

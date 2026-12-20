@@ -188,10 +188,181 @@
     return `<span class="inline-block px-2 py-0.5 rounded text-[11px] font-mono-num font-medium border ${cls}">${escapeHtml(d)}${conf}</span>`;
   }
 
+  // ==================== URL ROUTING (HISTORY API) ====================
+  const VALID_TABS = new Set(['screener', 'portfolio', 'ai-radar', 'performance']);
+  const VALID_PRESETS = new Set(['uptrend', 'golden_cross', 'bot', 'strong_buy_vol', 'ai_top', 'watchlist', 'all']);
+
+  function parseRouteFromUrl() {
+    const path = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    const params = new URLSearchParams(window.location.search || '');
+    let tab = 'screener';
+    let symbol = (params.get('symbol') || '').trim().toUpperCase() || null;
+
+    if (path === '/portfolio') tab = 'portfolio';
+    else if (path === '/ai-radar') tab = 'ai-radar';
+    else if (path === '/performance') tab = 'performance';
+    else if (path.startsWith('/stocks/')) {
+      tab = 'screener';
+      const seg = decodeURIComponent(path.slice('/stocks/'.length)).split('/')[0].trim().toUpperCase();
+      if (seg) symbol = seg;
+    } else {
+      tab = 'screener';
+    }
+
+    const rawPreset = (params.get('preset') || '').trim();
+    const preset = VALID_PRESETS.has(rawPreset) ? rawPreset : 'uptrend';
+    const date = (params.get('date') || '').trim() || '';
+    const perfPeriod = params.get('period') === 'monthly' ? 'monthly' : 'weekly';
+    const perfSubtab = params.get('subtab') === 'orders' ? 'orders' : 'trades';
+    const perfDays = ['0', '30', '90', '180', '365'].includes(params.get('days')) ? params.get('days') : null;
+
+    return { tab, preset, date, symbol, perfPeriod, perfSubtab, perfDays };
+  }
+
+  function buildUrlFromState() {
+    const params = new URLSearchParams();
+    let pathname = '/';
+
+    if (state.activeTab === 'screener') {
+      pathname = '/screener';
+      if (state.activePreset && state.activePreset !== 'uptrend') {
+        params.set('preset', state.activePreset);
+      }
+      const latestDate = state.meta && state.meta.available_dates && state.meta.available_dates[0];
+      if (state.selectedDate && latestDate && state.selectedDate !== latestDate) {
+        params.set('date', state.selectedDate);
+      }
+    } else if (state.activeTab === 'portfolio') {
+      pathname = '/portfolio';
+    } else if (state.activeTab === 'ai-radar') {
+      pathname = '/ai-radar';
+    } else if (state.activeTab === 'performance') {
+      pathname = '/performance';
+      if (state.perfPeriodMode && state.perfPeriodMode !== 'weekly') {
+        params.set('period', state.perfPeriodMode);
+      }
+      if (state.perfHistorySubtab && state.perfHistorySubtab !== 'trades') {
+        params.set('subtab', state.perfHistorySubtab);
+      }
+      const daysSel = $('perf-days-select')?.value;
+      if (daysSel && daysSel !== '0') {
+        params.set('days', daysSel);
+      }
+    }
+
+    if (state.drawerSymbol) {
+      params.set('symbol', state.drawerSymbol);
+    }
+
+    const qs = params.toString();
+    return qs ? `${pathname}?${qs}` : pathname;
+  }
+
+  function syncUrl(mode = 'push') {
+    const nextUrl = buildUrlFromState();
+    const currentUrl = window.location.pathname + window.location.search;
+    if (nextUrl === currentUrl) return;
+    if (mode === 'replace') {
+      window.history.replaceState({}, '', nextUrl);
+    } else if (mode === 'push') {
+      window.history.pushState({}, '', nextUrl);
+    }
+  }
+
+  function applyTabUi(tab, loadIfNeeded = true) {
+    if (!VALID_TABS.has(tab)) tab = 'screener';
+    state.activeTab = tab;
+
+    document.querySelectorAll('.nav-tab').forEach((b) => {
+      const active = b.dataset.tab === tab;
+      b.classList.toggle('nav-tab-active', active);
+      b.classList.toggle('text-slate-400', !active);
+    });
+
+    $('tab-screener').classList.toggle('hidden', tab !== 'screener');
+    $('tab-portfolio').classList.toggle('hidden', tab !== 'portfolio');
+    $('tab-ai-radar').classList.toggle('hidden', tab !== 'ai-radar');
+    $('tab-performance').classList.toggle('hidden', tab !== 'performance');
+
+    if (loadIfNeeded) {
+      if (tab === 'portfolio' && !state.portfolioLoaded) loadPortfolioTab();
+      if (tab === 'ai-radar' && !state.aiRadarLoaded) loadAiRadarTab();
+      if (tab === 'performance') {
+        if (!state.performanceLoaded) loadPerformanceTab();
+        else if (state.perfData) setTimeout(() => renderEquityChart(state.perfData.equity_curve || []), 50);
+      }
+    }
+  }
+
+  function applyPresetUi(preset) {
+    state.activePreset = VALID_PRESETS.has(preset) ? preset : 'uptrend';
+    document.querySelectorAll('.preset-btn').forEach((b) => {
+      b.classList.toggle('preset-pill-active', b.dataset.preset === state.activePreset);
+    });
+  }
+
+  function applyPerfModeUi(periodMode, subtabMode) {
+    state.perfPeriodMode = periodMode === 'monthly' ? 'monthly' : 'weekly';
+    document.querySelectorAll('.perf-period-btn').forEach((b) => {
+      const active = b.dataset.perfPeriod === state.perfPeriodMode;
+      b.className = `perf-period-btn px-2.5 py-1 rounded-md text-xs font-medium transition ${active ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`;
+    });
+
+    state.perfHistorySubtab = subtabMode === 'orders' ? 'orders' : 'trades';
+    const isTrades = state.perfHistorySubtab === 'trades';
+    document.querySelectorAll('.perf-subtab-btn').forEach((b) => {
+      const active = b.dataset.perfSubtab === state.perfHistorySubtab;
+      b.className = `perf-subtab-btn px-3 py-1 rounded-md text-xs font-medium transition ${active ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`;
+    });
+    $('perf-trades-wrap')?.classList.toggle('hidden', !isTrades);
+    $('perf-trades-filters')?.classList.toggle('hidden', !isTrades);
+    $('perf-orders-wrap')?.classList.toggle('hidden', isTrades);
+    $('perf-orders-filters')?.classList.toggle('hidden', isTrades);
+    $('perf-orders-filters')?.classList.toggle('flex', !isTrades);
+  }
+
+  async function applyRouteFromUrl() {
+    const route = parseRouteFromUrl();
+    applyPresetUi(route.preset);
+    if (route.perfDays !== null && $('perf-days-select')) {
+      $('perf-days-select').value = route.perfDays;
+    }
+    applyPerfModeUi(route.perfPeriod, route.perfSubtab);
+    applyTabUi(route.tab, true);
+
+    if (route.date && route.date !== state.selectedDate && state.meta && (state.meta.available_dates || []).includes(route.date)) {
+      state.selectedDate = route.date;
+      $('tradeDateSelect').value = route.date;
+      await loadDateData(route.date);
+    } else if (state.activeTab === 'screener') {
+      applyFiltersAndRender();
+    }
+
+    if (state.activeTab === 'performance' && state.perfData) {
+      renderPeriodSummary();
+    }
+
+    if (route.symbol) {
+      if (state.drawerSymbol !== route.symbol) {
+        openStockDrawer(route.symbol, { historyMode: 'none' });
+      }
+    } else if (state.drawerSymbol) {
+      closeStockDrawer({ historyMode: 'none' });
+    }
+  }
+
   // ==================== INITIALIZATION ====================
   async function init() {
+    const initialRoute = parseRouteFromUrl();
     bindEvents();
     checkCustomPresetButton();
+
+    applyPresetUi(initialRoute.preset);
+    if (initialRoute.perfDays !== null && $('perf-days-select')) {
+      $('perf-days-select').value = initialRoute.perfDays;
+    }
+    applyPerfModeUi(initialRoute.perfPeriod, initialRoute.perfSubtab);
+    applyTabUi(initialRoute.tab, false);
 
     try {
       const meta = await fetchJson('/api/filters/meta');
@@ -199,12 +370,30 @@
       populateFilterMeta(meta);
 
       const dates = meta.available_dates || [];
-      if (dates.length > 0) {
+      if (initialRoute.date && dates.includes(initialRoute.date)) {
+        state.selectedDate = initialRoute.date;
+      } else if (dates.length > 0) {
         state.selectedDate = dates[0];
+      }
+      if (state.selectedDate) {
         $('tradeDateSelect').value = state.selectedDate;
       }
 
-      await loadDateData(state.selectedDate);
+      // Normalize root/deep-link URL via replaceState without adding extra history entry
+      if (initialRoute.tab === 'screener') {
+        await loadDateData(state.selectedDate);
+      } else {
+        // Load screener in background so switching back is instant
+        loadDateData(state.selectedDate);
+        if (initialRoute.tab === 'portfolio') await loadPortfolioTab();
+        else if (initialRoute.tab === 'ai-radar') await loadAiRadarTab();
+        else if (initialRoute.tab === 'performance') await loadPerformanceTab();
+      }
+
+      if (initialRoute.symbol) {
+        openStockDrawer(initialRoute.symbol, { historyMode: 'none' });
+      }
+      syncUrl('replace');
     } catch (err) {
       console.error('Init error:', err);
       $('screener-tbody').innerHTML = `<tr><td colspan="15" class="py-12 text-center text-rose-400">ไม่สามารถเชื่อมต่อ API ได้: ${escapeHtml(err.message)}</td></tr>`;
@@ -1177,9 +1366,12 @@
   }
 
   // ==================== STOCK DETAIL DRAWER ====================
-  async function openStockDrawer(symbol) {
+  async function openStockDrawer(symbol, opts = {}) {
     if (!symbol) return;
-    state.drawerSymbol = symbol;
+    const historyMode = opts.historyMode || 'push';
+    const upperSym = String(symbol).trim().toUpperCase();
+    state.drawerSymbol = upperSym;
+    if (historyMode !== 'none') syncUrl(historyMode);
 
     const backdrop = $('stock-drawer-backdrop');
     const drawer = $('stock-drawer');
@@ -1190,9 +1382,9 @@
       drawer.classList.add('drawer-open');
     });
 
-    $('drawer-symbol').textContent = symbol;
+    $('drawer-symbol').textContent = upperSym;
     const tvLink = $('drawer-tv-link');
-    if (tvLink) tvLink.href = tradingViewUrl(symbol);
+    if (tvLink) tvLink.href = tradingViewUrl(upperSym);
     $('drawer-subtitle').textContent = 'กำลังโหลดข้อมูล...';
     $('drawer-close-price').textContent = '—';
     $('drawer-chg-pct').textContent = '';
@@ -1201,12 +1393,12 @@
 
     try {
       const [detail, chartData] = await Promise.all([
-        fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/detail`),
-        fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/chart?days=${state.chartTimeframe}`),
+        fetchJson(`/api/stocks/${encodeURIComponent(upperSym)}/detail`),
+        fetchJson(`/api/stocks/${encodeURIComponent(upperSym)}/chart?days=${state.chartTimeframe}`),
       ]);
 
       // Guard if user switched stocks while fetching
-      if (state.drawerSymbol !== symbol) return;
+      if (state.drawerSymbol !== upperSym) return;
 
       state.drawerDetail = detail;
       state.chartCandles = (chartData.candles || []).slice().sort((a, b) => a.date.localeCompare(b.date));
@@ -1219,7 +1411,9 @@
     }
   }
 
-  function closeStockDrawer() {
+  function closeStockDrawer(opts = {}) {
+    const historyMode = opts.historyMode || 'push';
+    const hadDrawer = Boolean(state.drawerSymbol);
     const backdrop = $('stock-drawer-backdrop');
     const drawer = $('stock-drawer');
     drawer.classList.remove('drawer-open');
@@ -1232,6 +1426,7 @@
     }, 220);
     destroyCharts();
     state.drawerSymbol = null;
+    if (hadDrawer && historyMode !== 'none') syncUrl(historyMode);
   }
 
   function updateDrawerStarIcon() {
@@ -1645,31 +1840,21 @@
     document.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.tab;
-        state.activeTab = tab;
-
-        document.querySelectorAll('.nav-tab').forEach((b) => {
-          const active = b.dataset.tab === tab;
-          b.classList.toggle('nav-tab-active', active);
-          b.classList.toggle('text-slate-400', !active);
-        });
-
-        $('tab-screener').classList.toggle('hidden', tab !== 'screener');
-        $('tab-portfolio').classList.toggle('hidden', tab !== 'portfolio');
-        $('tab-ai-radar').classList.toggle('hidden', tab !== 'ai-radar');
-        $('tab-performance').classList.toggle('hidden', tab !== 'performance');
-
-        if (tab === 'portfolio' && !state.portfolioLoaded) loadPortfolioTab();
-        if (tab === 'ai-radar' && !state.aiRadarLoaded) loadAiRadarTab();
-        if (tab === 'performance') {
-          if (!state.performanceLoaded) loadPerformanceTab();
-          else if (state.perfData) setTimeout(() => renderEquityChart(state.perfData.equity_curve || []), 50);
-        }
+        state.drawerSymbol = state.drawerSymbol; // keep drawer state explicit
+        applyTabUi(tab, true);
+        syncUrl('push');
       });
+    });
+
+    // Browser Back / Forward support
+    window.addEventListener('popstate', () => {
+      applyRouteFromUrl();
     });
 
     // Trade Date change & Refresh
     $('tradeDateSelect').addEventListener('change', (e) => {
       state.selectedDate = e.target.value;
+      syncUrl('push');
       loadDateData(state.selectedDate);
     });
 
@@ -1683,10 +1868,8 @@
     // Quick Presets
     document.querySelectorAll('.preset-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.activePreset = btn.dataset.preset;
-        document.querySelectorAll('.preset-btn').forEach((b) => {
-          b.classList.toggle('preset-pill-active', b.dataset.preset === state.activePreset);
-        });
+        applyPresetUi(btn.dataset.preset);
+        syncUrl('push');
         applyFiltersAndRender();
       });
     });
@@ -1765,14 +1948,14 @@
     delegateOpenSymbol('perf-orders-tbody');
 
     // Performance & History controls
-    $('perf-days-select')?.addEventListener('change', loadPerformanceTab);
+    $('perf-days-select')?.addEventListener('change', () => {
+      syncUrl('push');
+      loadPerformanceTab();
+    });
     document.querySelectorAll('.perf-period-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.perfPeriodMode = btn.dataset.perfPeriod;
-        document.querySelectorAll('.perf-period-btn').forEach((b) => {
-          const active = b.dataset.perfPeriod === state.perfPeriodMode;
-          b.className = `perf-period-btn px-2.5 py-1 rounded-md text-xs font-medium transition ${active ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`;
-        });
+        applyPerfModeUi(btn.dataset.perfPeriod, state.perfHistorySubtab);
+        syncUrl('replace');
         renderPeriodSummary();
       });
     });
@@ -1782,17 +1965,8 @@
 
     document.querySelectorAll('.perf-subtab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.perfHistorySubtab = btn.dataset.perfSubtab;
-        const isTrades = state.perfHistorySubtab === 'trades';
-        document.querySelectorAll('.perf-subtab-btn').forEach((b) => {
-          const active = b.dataset.perfSubtab === state.perfHistorySubtab;
-          b.className = `perf-subtab-btn px-3 py-1 rounded-md text-xs font-medium transition ${active ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`;
-        });
-        $('perf-trades-wrap').classList.toggle('hidden', !isTrades);
-        $('perf-trades-filters').classList.toggle('hidden', !isTrades);
-        $('perf-orders-wrap').classList.toggle('hidden', isTrades);
-        $('perf-orders-filters').classList.toggle('hidden', isTrades);
-        $('perf-orders-filters').classList.toggle('flex', !isTrades);
+        applyPerfModeUi(state.perfPeriodMode, btn.dataset.perfSubtab);
+        syncUrl('replace');
       });
     });
 

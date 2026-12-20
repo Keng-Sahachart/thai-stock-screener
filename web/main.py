@@ -41,6 +41,11 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/", include_in_schema=False)
-def serve_index():
-    """Serve the main SPA HTML page."""
+@app.get("/screener", include_in_schema=False)
+@app.get("/portfolio", include_in_schema=False)
+@app.get("/ai-radar", include_in_schema=False)
+@app.get("/performance", include_in_schema=False)
+@app.get("/stocks/{symbol}", include_in_schema=False)
+def serve_index(symbol: str = None):
+    """Serve the main SPA HTML page for all client-side routes."""
     return FileResponse(str(STATIC_DIR / "index.html"))
