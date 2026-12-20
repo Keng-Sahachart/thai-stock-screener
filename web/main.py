@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from web.db import close_pool, init_pool
-from web.routers import ai_radar, portfolio, screener, stock_detail
+from web.routers import ai_radar, performance, portfolio, screener, stock_detail
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -35,6 +35,7 @@ app.include_router(screener.router, prefix="/api")
 app.include_router(stock_detail.router, prefix="/api")
 app.include_router(portfolio.router, prefix="/api")
 app.include_router(ai_radar.router, prefix="/api")
+app.include_router(performance.router, prefix="/api")
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

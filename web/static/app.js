@@ -27,6 +27,14 @@
     // Tab data cache flags
     portfolioLoaded: false,
     aiRadarLoaded: false,
+    performanceLoaded: false,
+    perfData: null,
+    perfTrades: [],
+    perfOrders: [],
+    perfPeriodMode: 'weekly', // 'weekly' | 'monthly'
+    perfHistorySubtab: 'trades', // 'trades' | 'orders'
+    perfEquityChart: null,
+    perfResizeObserver: null,
   };
 
   // ==================== HELPERS ====================
@@ -804,6 +812,370 @@
     `).join('');
   }
 
+  // ==================== TAB 4: PERFORMANCE & HISTORY ====================
+  async function loadPerformanceTab() {
+    const days = $('perf-days-select')?.value || '0';
+    try {
+      const [summaryData] = await Promise.all([
+        fetchJson(`/api/performance/summary?period=${encodeURIComponent(state.perfPeriodMode)}&days=${encodeURIComponent(days)}`),
+        loadPerfTrades(),
+        loadPerfOrders(),
+      ]);
+      state.perfData = summaryData;
+      renderPerformanceDashboard(summaryData);
+      state.performanceLoaded = true;
+    } catch (err) {
+      console.error('Performance load error:', err);
+      $('perf-period-tbody').innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-400">โหลดข้อมูลผลประกอบการล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+
+  async function loadPerfTrades() {
+    const days = $('perf-days-select')?.value || '0';
+    const symbol = ($('perf-trades-symbol')?.value || '').trim();
+    const result = $('perf-trades-result')?.value || 'ALL';
+    try {
+      const url = `/api/performance/trades?days=${encodeURIComponent(days)}&symbol=${encodeURIComponent(symbol)}&result=${encodeURIComponent(result)}&limit=300`;
+      const data = await fetchJson(url);
+      state.perfTrades = data.items || [];
+      renderClosedTradesTable(state.perfTrades);
+    } catch (err) {
+      console.error('Load closed trades error:', err);
+      $('perf-trades-tbody').innerHTML = `<tr><td colspan="11" class="py-8 text-center text-rose-400">โหลดประวัติปิดไม้ล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+
+  async function loadPerfOrders() {
+    const symbol = ($('perf-orders-symbol')?.value || '').trim();
+    const side = $('perf-orders-side')?.value || 'ALL';
+    const status = $('perf-orders-status')?.value || 'ALL';
+    try {
+      const url = `/api/performance/orders?symbol=${encodeURIComponent(symbol)}&side=${encodeURIComponent(side)}&status=${encodeURIComponent(status)}&limit=300`;
+      const data = await fetchJson(url);
+      state.perfOrders = data.items || [];
+      renderOrdersTable(state.perfOrders);
+    } catch (err) {
+      console.error('Load orders error:', err);
+      $('perf-orders-tbody').innerHTML = `<tr><td colspan="10" class="py-8 text-center text-rose-400">โหลดประวัติคำสั่งล้มเหลว: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+
+  function renderPerformanceDashboard(data) {
+    if (!data) return;
+    const k = data.kpis || {};
+    const tot = k.total_trades || 0;
+
+    const netEl = $('perf-kpi-net-pnl');
+    netEl.className = `mt-1.5 text-2xl font-bold font-mono-num ${chgColorClass(k.net_pnl_thb)}`;
+    netEl.textContent = `${isNum(k.net_pnl_thb) ? (k.net_pnl_thb > 0 ? '+' : '') + fmtNum(k.net_pnl_thb, 2) : '—'} ฿`;
+    $('perf-kpi-avg-pnl').textContent = `เฉลี่ย/ไม้: ${isNum(k.avg_pnl_thb) ? fmtNum(k.avg_pnl_thb, 2) + ' ฿' : '—'} (${fmtPct(k.avg_pnl_pct, 2)})`;
+
+    $('perf-kpi-winrate').textContent = `${fmtNum(k.win_rate_pct, 1)}%`;
+    if (tot > 0) {
+      $('perf-wr-bar-win').style.width = `${((k.win_count || 0) / tot) * 100}%`;
+      $('perf-wr-bar-be').style.width = `${((k.be_count || 0) / tot) * 100}%`;
+      $('perf-wr-bar-loss').style.width = `${((k.loss_count || 0) / tot) * 100}%`;
+    } else {
+      $('perf-wr-bar-win').style.width = '0%';
+      $('perf-wr-bar-be').style.width = '0%';
+      $('perf-wr-bar-loss').style.width = '0%';
+    }
+    $('perf-kpi-wlb').textContent = `W ${fmtInt(k.win_count)} / L ${fmtInt(k.loss_count)} / BE ${fmtInt(k.be_count)}`;
+
+    const pfEl = $('perf-kpi-pf');
+    const pf = k.profit_factor;
+    pfEl.className = `mt-1.5 text-2xl font-bold font-mono-num ${isNum(pf) && pf >= 1 ? 'text-emerald-400' : (isNum(pf) ? 'text-rose-400' : 'text-slate-400')}`;
+    pfEl.textContent = isNum(pf) ? fmtNum(pf, 2) : '—';
+    $('perf-kpi-gross').textContent = `กำไร +${fmtNum(k.gross_profit_thb, 0)} / ขาดทุน -${fmtNum(k.gross_loss_thb, 0)}`;
+
+    $('perf-kpi-trades').textContent = fmtInt(tot);
+    $('perf-kpi-hold').textContent = `ถือเฉลี่ย: ${fmtNum(k.avg_hold_days, 1)} วัน`;
+
+    if (k.best_trade) {
+      $('perf-kpi-best').textContent = `▲ ${k.best_trade.symbol} +${fmtNum(k.best_trade.pnl_thb, 2)}฿ (${fmtPct(k.best_trade.pnl_pct, 2)})`;
+    } else {
+      $('perf-kpi-best').textContent = '—';
+    }
+    if (k.worst_trade) {
+      $('perf-kpi-worst').textContent = `▼ ${k.worst_trade.symbol} ${fmtNum(k.worst_trade.pnl_thb, 2)}฿ (${fmtPct(k.worst_trade.pnl_pct, 2)})`;
+    } else {
+      $('perf-kpi-worst').textContent = '—';
+    }
+
+    renderEquityChart(data.equity_curve || []);
+    renderPeriodSummary();
+    renderSymbolPnlTable();
+  }
+
+  function destroyPerfChart() {
+    if (state.perfResizeObserver) {
+      state.perfResizeObserver.disconnect();
+      state.perfResizeObserver = null;
+    }
+    if (state.perfEquityChart) {
+      state.perfEquityChart.remove();
+      state.perfEquityChart = null;
+    }
+    const container = $('perf-equity-chart');
+    if (container) container.innerHTML = '';
+  }
+
+  function renderEquityChart(curve) {
+    destroyPerfChart();
+    const container = $('perf-equity-chart');
+    if (!container) return;
+
+    const badge = $('perf-equity-badge');
+    if (!curve || curve.length === 0) {
+      if (badge) badge.textContent = 'ไม่มีข้อมูล';
+      container.innerHTML = '<div class="h-full flex items-center justify-center text-xs text-slate-500">ยังไม่มีประวัติการปิดสถานะ</div>';
+      return;
+    }
+
+    const lastPoint = curve[curve.length - 1];
+    const lastVal = Number(lastPoint.cumulative_pnl_thb || 0);
+    if (badge) {
+      badge.className = `text-[11px] font-mono-num font-semibold ${chgColorClass(lastVal)}`;
+      badge.textContent = `สะสมล่าสุด: ${lastVal > 0 ? '+' : ''}${fmtNum(lastVal, 2)} THB`;
+    }
+
+    if (!window.LightweightCharts) return;
+
+    const isPositive = lastVal >= 0;
+    const chart = LightweightCharts.createChart(container, {
+      width: container.clientWidth || 500,
+      height: container.clientHeight || 280,
+      layout: {
+        background: { type: 'solid', color: 'transparent' },
+        textColor: '#94a3b8',
+        fontFamily: 'JetBrains Mono, monospace',
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: 'rgba(30, 41, 59, 0.5)' },
+        horzLines: { color: 'rgba(30, 41, 59, 0.5)' },
+      },
+      rightPriceScale: { borderColor: '#1e293b' },
+      timeScale: { borderColor: '#1e293b', timeVisible: false },
+    });
+
+    const areaSeries = chart.addAreaSeries({
+      lineColor: isPositive ? '#10b981' : '#f43f5e',
+      topColor: isPositive ? 'rgba(16, 185, 129, 0.32)' : 'rgba(244, 63, 94, 0.32)',
+      bottomColor: isPositive ? 'rgba(16, 185, 129, 0.02)' : 'rgba(244, 63, 94, 0.02)',
+      lineWidth: 2,
+      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+    });
+
+    areaSeries.createPriceLine({
+      price: 0,
+      color: '#475569',
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: false,
+    });
+
+    areaSeries.setData(curve.map((pt) => ({
+      time: pt.date,
+      value: Number(pt.cumulative_pnl_thb || 0),
+    })));
+    chart.timeScale().fitContent();
+
+    state.perfEquityChart = chart;
+    state.perfResizeObserver = new ResizeObserver(() => {
+      if (state.perfEquityChart && container.clientWidth > 0) {
+        state.perfEquityChart.applyOptions({ width: container.clientWidth });
+      }
+    });
+    state.perfResizeObserver.observe(container);
+  }
+
+  function renderPeriodSummary() {
+    if (!state.perfData) return;
+    const rows = state.perfPeriodMode === 'weekly'
+      ? (state.perfData.weekly || [])
+      : (state.perfData.monthly || []);
+
+    const barsEl = $('perf-period-bars');
+    const tbody = $('perf-period-tbody');
+
+    if (rows.length === 0) {
+      barsEl.innerHTML = '<div class="text-xs text-slate-500 text-center py-4">ไม่มีข้อมูลในช่วงที่เลือก</div>';
+      tbody.innerHTML = '<tr><td colspan="6" class="py-6 text-center text-slate-500">ไม่มีข้อมูล</td></tr>';
+      return;
+    }
+
+    const maxAbs = Math.max(...rows.map((r) => Math.abs(Number(r.pnl_thb || 0))), 1);
+    barsEl.innerHTML = rows.slice(0, 8).map((r) => {
+      const val = Number(r.pnl_thb || 0);
+      const pctWidth = Math.max(4, (Math.abs(val) / maxAbs) * 100);
+      const isPos = val >= 0;
+      return `
+        <div class="flex items-center gap-2 text-[11px]">
+          <span class="w-16 font-mono-num text-slate-300 shrink-0">${escapeHtml(r.period)}</span>
+          <div class="flex-1 h-4 bg-slate-950 rounded overflow-hidden flex items-center">
+            <div class="h-full rounded ${isPos ? 'bg-emerald-500/80' : 'bg-rose-500/80'}" style="width:${pctWidth.toFixed(1)}%"></div>
+          </div>
+          <span class="w-20 text-right font-mono-num font-medium ${chgColorClass(val)}">${val > 0 ? '+' : ''}${fmtNum(val, 0)} ฿</span>
+        </div>
+      `;
+    }).join('');
+
+    tbody.innerHTML = rows.map((r) => `
+      <tr class="hover:bg-slate-800/40">
+        <td class="py-2 px-3 font-mono-num text-white" title="${escapeHtml(r.symbols || '')}">${escapeHtml(r.period)}</td>
+        <td class="py-2 px-3 text-right font-mono-num text-slate-300">${fmtInt(r.trades)}</td>
+        <td class="py-2 px-3 text-center font-mono-num">
+          <span class="text-emerald-400">${fmtInt(r.win)}</span>/<span class="text-rose-400">${fmtInt(r.loss)}</span>
+        </td>
+        <td class="py-2 px-3 text-right font-mono-num text-slate-300">${fmtNum(r.win_rate_pct, 1)}%</td>
+        <td class="py-2 px-3 text-right font-mono-num font-medium ${chgColorClass(r.pnl_thb)}">${Number(r.pnl_thb || 0) > 0 ? '+' : ''}${fmtNum(r.pnl_thb, 2)}</td>
+        <td class="py-2 px-3 text-right font-mono-num ${chgColorClass(r.avg_pct)}">${fmtPct(r.avg_pct, 2)}</td>
+      </tr>
+    `).join('');
+  }
+
+  function renderSymbolPnlTable() {
+    if (!state.perfData) return;
+    const search = ($('perf-sym-search')?.value || '').trim().toUpperCase();
+    const sortMode = $('perf-sym-sort')?.value || 'pnl_desc';
+
+    let rows = (state.perfData.by_symbol || []).slice();
+    if (search) {
+      rows = rows.filter((r) => (r.symbol || '').toUpperCase().includes(search));
+    }
+
+    rows.sort((a, b) => {
+      if (sortMode === 'pnl_asc') return (a.pnl_thb || 0) - (b.pnl_thb || 0);
+      if (sortMode === 'wr_desc') return (b.win_rate_pct || 0) - (a.win_rate_pct || 0);
+      if (sortMode === 'trades_desc') return (b.trades || 0) - (a.trades || 0);
+      if (sortMode === 'avg_pct_desc') return (b.avg_pct || 0) - (a.avg_pct || 0);
+      return (b.pnl_thb || 0) - (a.pnl_thb || 0);
+    });
+
+    $('perf-sym-count').textContent = `${fmtInt(rows.length)} ตัว`;
+    const tbody = $('perf-symbol-tbody');
+    if (rows.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="10" class="py-8 text-center text-slate-500">ไม่พบข้อมูลหุ้นในช่วงที่เลือก</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = rows.map((r) => `
+      <tr data-symbol="${escapeHtml(r.symbol)}" class="cursor-pointer">
+        <td class="py-2.5 px-3">
+          <div class="flex items-center gap-1.5">
+            <span class="font-mono-num font-semibold text-white">${escapeHtml(r.symbol)}</span>
+            ${renderTvLink(r.symbol)}
+          </div>
+        </td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-200">${fmtInt(r.trades)}</td>
+        <td class="py-2.5 px-3 text-center font-mono-num">
+          <span class="text-emerald-400">${fmtInt(r.win)}</span> / <span class="text-rose-400">${fmtInt(r.loss)}</span> / <span class="text-slate-400">${fmtInt(r.be)}</span>
+        </td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtNum(r.win_rate_pct, 1)}%</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtInt(r.total_volume)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num font-semibold ${chgColorClass(r.pnl_thb)}">${Number(r.pnl_thb || 0) > 0 ? '+' : ''}${fmtNum(r.pnl_thb, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num ${chgColorClass(r.avg_pct)}">${fmtPct(r.avg_pct, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-[11px]">
+          <span class="text-emerald-400">${fmtPct(r.max_win_pct, 1)}</span> / <span class="text-rose-400">${fmtPct(r.max_loss_pct, 1)}</span>
+        </td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtNum(r.avg_hold_days, 1)}</td>
+        <td class="py-2.5 px-3 font-mono-num text-slate-400">${escapeHtml(r.last_closed_date || '—')}</td>
+      </tr>
+    `).join('');
+  }
+
+  function renderClosedTradesTable(items) {
+    const tbody = $('perf-trades-tbody');
+    if (!items || items.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="11" class="py-8 text-center text-slate-500">ไม่พบประวัติปิดไม้ตามเงื่อนไข</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = items.map((t) => `
+      <tr data-symbol="${escapeHtml(t.symbol)}" class="cursor-pointer">
+        <td class="py-2.5 px-3 font-mono-num text-slate-300">${escapeHtml(t.closed_date || '—')}</td>
+        <td class="py-2.5 px-3">
+          <div class="flex items-center gap-1.5">
+            <span class="font-mono-num font-semibold text-white">${escapeHtml(t.symbol)}</span>
+            ${renderTvLink(t.symbol)}
+          </div>
+        </td>
+        <td class="py-2.5 px-3 font-mono-num text-slate-400">${escapeHtml(t.entry_date || '—')}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtInt(t.hold_days)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-200">${fmtInt(t.volume)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtNum(t.entry_price, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-white">${fmtNum(t.closed_price, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num font-semibold ${chgColorClass(t.pnl_thb)}">${Number(t.pnl_thb || 0) > 0 ? '+' : ''}${fmtNum(t.pnl_thb, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num font-medium ${chgColorClass(t.pnl_pct)}">${fmtPct(t.pnl_pct, 2)}</td>
+        <td class="py-2.5 px-3 text-xs text-slate-300">${escapeHtml(t.exit_reason || '—')}</td>
+        <td class="py-2.5 px-3 font-mono-num text-xs text-slate-400">${escapeHtml(t.broker_order_no || '—')}</td>
+      </tr>
+    `).join('');
+  }
+
+  function renderOrdersTable(items) {
+    const tbody = $('perf-orders-tbody');
+    if (!items || items.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="10" class="py-8 text-center text-slate-500">ไม่พบประวัติคำสั่งตามเงื่อนไข</td></tr>';
+      return;
+    }
+
+    const statusBadge = (st) => {
+      const s = (st || '').toUpperCase();
+      if (s === 'FILLED') return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+      if (s === 'PENDING') return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+      if (s === 'EXPIRED' || s === 'CANCELLED') return 'bg-slate-800 text-slate-400 border-slate-700';
+      if (s === 'REJECTED') return 'bg-rose-500/15 text-rose-400 border-rose-500/30';
+      return 'bg-slate-800 text-slate-300 border-slate-700';
+    };
+
+    const fmtTs = (ts) => (ts ? String(ts).replace('T', ' ').slice(0, 19) : '—');
+
+    tbody.innerHTML = items.map((o) => `
+      <tr data-symbol="${escapeHtml(o.symbol)}" class="cursor-pointer">
+        <td class="py-2.5 px-3 font-mono-num text-xs text-slate-300">${escapeHtml(fmtTs(o.created_at))}</td>
+        <td class="py-2.5 px-3">
+          <div class="flex items-center gap-1.5">
+            <span class="font-mono-num font-semibold text-white">${escapeHtml(o.symbol)}</span>
+            ${renderTvLink(o.symbol)}
+          </div>
+        </td>
+        <td class="py-2.5 px-3">
+          <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold border ${o.side === 'BUY' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'}">${escapeHtml(o.side || '—')}</span>
+        </td>
+        <td class="py-2.5 px-3 text-xs text-slate-300">${escapeHtml(o.order_type || '—')}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-200">${fmtInt(o.volume)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-slate-300">${fmtNum(o.target_price, 2)}</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-white">${fmtNum(o.executed_price, 2)}</td>
+        <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded text-[11px] font-medium border ${statusBadge(o.status)}">${escapeHtml(o.status || '—')}</span></td>
+        <td class="py-2.5 px-3 font-mono-num text-xs text-slate-400">${escapeHtml(o.broker_order_no || '—')}</td>
+        <td class="py-2.5 px-3 text-xs text-slate-400 max-w-[200px] truncate" title="${escapeHtml(o.error_message || '')}">${escapeHtml(o.error_message || '—')}</td>
+      </tr>
+    `).join('');
+  }
+
+  function exportGenericCsv(filename, rows, cols) {
+    if (!rows || rows.length === 0) return;
+    const esc = (v) => {
+      if (v === null || v === undefined) return '';
+      let s = String(v);
+      if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      s = s.replace(/"/g, '""');
+      return /[",\r\n]/.test(s) ? `"${s}"` : s;
+    };
+    const csvLines = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   // ==================== STOCK DETAIL DRAWER ====================
   async function openStockDrawer(symbol) {
     if (!symbol) return;
@@ -1284,9 +1656,14 @@
         $('tab-screener').classList.toggle('hidden', tab !== 'screener');
         $('tab-portfolio').classList.toggle('hidden', tab !== 'portfolio');
         $('tab-ai-radar').classList.toggle('hidden', tab !== 'ai-radar');
+        $('tab-performance').classList.toggle('hidden', tab !== 'performance');
 
         if (tab === 'portfolio' && !state.portfolioLoaded) loadPortfolioTab();
         if (tab === 'ai-radar' && !state.aiRadarLoaded) loadAiRadarTab();
+        if (tab === 'performance') {
+          if (!state.performanceLoaded) loadPerformanceTab();
+          else if (state.perfData) setTimeout(() => renderEquityChart(state.perfData.equity_curve || []), 50);
+        }
       });
     });
 
@@ -1300,6 +1677,7 @@
       if (state.activeTab === 'screener') loadDateData(state.selectedDate);
       else if (state.activeTab === 'portfolio') loadPortfolioTab();
       else if (state.activeTab === 'ai-radar') loadAiRadarTab();
+      else if (state.activeTab === 'performance') loadPerformanceTab();
     });
 
     // Quick Presets
@@ -1382,6 +1760,62 @@
     delegateOpenSymbol('portfolio-tbody');
     delegateOpenSymbol('autobuy-tbody');
     delegateOpenSymbol('ai-history-tbody');
+    delegateOpenSymbol('perf-symbol-tbody');
+    delegateOpenSymbol('perf-trades-tbody');
+    delegateOpenSymbol('perf-orders-tbody');
+
+    // Performance & History controls
+    $('perf-days-select')?.addEventListener('change', loadPerformanceTab);
+    document.querySelectorAll('.perf-period-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.perfPeriodMode = btn.dataset.perfPeriod;
+        document.querySelectorAll('.perf-period-btn').forEach((b) => {
+          const active = b.dataset.perfPeriod === state.perfPeriodMode;
+          b.className = `perf-period-btn px-2.5 py-1 rounded-md text-xs font-medium transition ${active ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`;
+        });
+        renderPeriodSummary();
+      });
+    });
+
+    $('perf-sym-search')?.addEventListener('input', debounce(renderSymbolPnlTable, 150));
+    $('perf-sym-sort')?.addEventListener('change', renderSymbolPnlTable);
+
+    document.querySelectorAll('.perf-subtab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.perfHistorySubtab = btn.dataset.perfSubtab;
+        const isTrades = state.perfHistorySubtab === 'trades';
+        document.querySelectorAll('.perf-subtab-btn').forEach((b) => {
+          const active = b.dataset.perfSubtab === state.perfHistorySubtab;
+          b.className = `perf-subtab-btn px-3 py-1 rounded-md text-xs font-medium transition ${active ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`;
+        });
+        $('perf-trades-wrap').classList.toggle('hidden', !isTrades);
+        $('perf-trades-filters').classList.toggle('hidden', !isTrades);
+        $('perf-orders-wrap').classList.toggle('hidden', isTrades);
+        $('perf-orders-filters').classList.toggle('hidden', isTrades);
+        $('perf-orders-filters').classList.toggle('flex', !isTrades);
+      });
+    });
+
+    $('perf-trades-symbol')?.addEventListener('input', debounce(loadPerfTrades, 200));
+    $('perf-trades-result')?.addEventListener('change', loadPerfTrades);
+    $('perf-trades-csv-btn')?.addEventListener('click', () => {
+      exportGenericCsv(
+        `closed_trades_${new Date().toISOString().slice(0, 10)}.csv`,
+        state.perfTrades,
+        ['closed_date', 'symbol', 'entry_date', 'hold_days', 'volume', 'entry_price', 'closed_price', 'pnl_thb', 'pnl_pct', 'result', 'exit_reason', 'broker_order_no']
+      );
+    });
+
+    $('perf-orders-symbol')?.addEventListener('input', debounce(loadPerfOrders, 200));
+    $('perf-orders-side')?.addEventListener('change', loadPerfOrders);
+    $('perf-orders-status')?.addEventListener('change', loadPerfOrders);
+    $('perf-orders-csv-btn')?.addEventListener('click', () => {
+      exportGenericCsv(
+        `orders_log_${new Date().toISOString().slice(0, 10)}.csv`,
+        state.perfOrders,
+        ['created_at', 'executed_at', 'symbol', 'side', 'order_type', 'volume', 'target_price', 'executed_price', 'status', 'broker_order_no', 'error_message']
+      );
+    });
 
     // AI Radar filters
     $('ai-days-select').addEventListener('change', loadAiRadarTab);

@@ -68,6 +68,10 @@
           <i data-lucide="sparkles" class="w-4 h-4"></i>
           <span>AI Radar</span>
         </button>
+        <button data-tab="performance" class="nav-tab px-3.5 py-1.5 rounded-lg text-sm font-medium text-slate-400 hover:text-slate-200 border border-transparent flex items-center gap-2 transition">
+          <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+          <span>Performance &amp; History</span>
+        </button>
       </nav>
 
       <!-- Right Controls: Date Selector + Refresh -->
@@ -94,6 +98,9 @@
       </button>
       <button data-tab="ai-radar" class="nav-tab flex-1 py-1.5 rounded-lg text-xs font-medium text-slate-400 border border-transparent flex items-center justify-center gap-1.5">
         <i data-lucide="sparkles" class="w-3.5 h-3.5"></i><span>AI Radar</span>
+      </button>
+      <button data-tab="performance" class="nav-tab flex-1 py-1.5 rounded-lg text-xs font-medium text-slate-400 border border-transparent flex items-center justify-center gap-1.5">
+        <i data-lucide="bar-chart-3" class="w-3.5 h-3.5"></i><span>P&amp;L</span>
       </button>
     </div>
   </header>
@@ -586,6 +593,250 @@
             </thead>
             <tbody id="ai-history-tbody" class="divide-y divide-slate-800/70">
               <tr><td colspan="11" class="py-10 text-center text-slate-500">กำลังโหลดประวัติ AI...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: PERFORMANCE & HISTORY ==================== -->
+    <section id="tab-performance" class="hidden space-y-5">
+      <!-- Header & Range Selector -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-bold text-white flex items-center gap-2">
+            <i data-lucide="bar-chart-3" class="w-4 h-4 text-emerald-400"></i>
+            <span>ผลประกอบการ &amp; ประวัติการซื้อขาย (Performance &amp; History)</span>
+          </h2>
+          <p class="text-xs text-slate-400 mt-0.5">สรุปกำไร/ขาดทุนจริงจากการปิดสถานะ (Realized P&amp;L) แยกรายหุ้น รายสัปดาห์ รายเดือน และประวัติคำสั่ง</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs">
+            <span class="text-slate-400">ช่วงเวลา:</span>
+            <select id="perf-days-select" class="bg-transparent text-slate-200 focus:outline-none cursor-pointer">
+              <option value="0" class="bg-slate-900">ทั้งหมด (All-Time)</option>
+              <option value="30" class="bg-slate-900">30 วันล่าสุด</option>
+              <option value="90" class="bg-slate-900">90 วันล่าสุด</option>
+              <option value="180" class="bg-slate-900">180 วันล่าสุด</option>
+              <option value="365" class="bg-slate-900">1 ปีล่าสุด</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- KPI Cards (5 cards) -->
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">Net Realized P&amp;L</span>
+          <div id="perf-kpi-net-pnl" class="mt-1.5 text-2xl font-bold font-mono-num text-white">—</div>
+          <div id="perf-kpi-avg-pnl" class="text-[11px] font-mono-num text-slate-400 mt-0.5">เฉลี่ย/ไม้: —</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">Win Rate</span>
+          <div id="perf-kpi-winrate" class="mt-1.5 text-2xl font-bold font-mono-num text-white">—</div>
+          <div class="h-1.5 w-full rounded-full overflow-hidden flex bg-slate-800 mt-2">
+            <div id="perf-wr-bar-win" class="bg-emerald-500 h-full" style="width: 0%"></div>
+            <div id="perf-wr-bar-be" class="bg-slate-500 h-full" style="width: 0%"></div>
+            <div id="perf-wr-bar-loss" class="bg-rose-500 h-full" style="width: 0%"></div>
+          </div>
+          <div id="perf-kpi-wlb" class="text-[11px] font-mono-num text-slate-400 mt-1">W — / L — / BE —</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">Profit Factor</span>
+          <div id="perf-kpi-pf" class="mt-1.5 text-2xl font-bold font-mono-num text-white">—</div>
+          <div id="perf-kpi-gross" class="text-[11px] font-mono-num text-slate-400 mt-0.5">กำไร — / ขาดทุน —</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+          <span class="text-xs text-slate-400">Closed Trades</span>
+          <div id="perf-kpi-trades" class="mt-1.5 text-2xl font-bold font-mono-num text-white">—</div>
+          <div id="perf-kpi-hold" class="text-[11px] font-mono-num text-slate-400 mt-0.5">ถือเฉลี่ย: — วัน</div>
+        </div>
+        <div class="col-span-2 lg:col-span-1 bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-1.5">
+          <span class="text-xs text-slate-400 block">Best / Worst Trade</span>
+          <div id="perf-kpi-best" class="text-xs font-mono-num text-emerald-400 truncate">—</div>
+          <div id="perf-kpi-worst" class="text-xs font-mono-num text-rose-400 truncate">—</div>
+        </div>
+      </div>
+
+      <!-- Charts Row: Equity Curve + Weekly/Monthly Summary -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- Left: Equity Curve -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+          <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+              <i data-lucide="activity" class="w-4 h-4 text-emerald-400"></i>
+              <span>Equity Curve (กำไร/ขาดทุนสะสม THB)</span>
+            </h3>
+            <span id="perf-equity-badge" class="text-[11px] font-mono-num text-slate-400">—</span>
+          </div>
+          <div id="perf-equity-chart" class="w-full h-[280px] bg-slate-950/60"></div>
+        </div>
+
+        <!-- Right: Weekly / Monthly Summary -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+          <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+              <i data-lucide="calendar-days" class="w-4 h-4 text-sky-400"></i>
+              <span>สรุปกำไร/ขาดทุน</span>
+            </h3>
+            <div class="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+              <button data-perf-period="weekly" class="perf-period-btn px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/20 text-emerald-300 transition">รายสัปดาห์</button>
+              <button data-perf-period="monthly" class="perf-period-btn px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 transition">รายเดือน</button>
+            </div>
+          </div>
+          <div class="p-3 border-b border-slate-800/70">
+            <div id="perf-period-bars" class="space-y-2 max-h-[120px] overflow-y-auto pr-1"></div>
+          </div>
+          <div class="overflow-x-auto max-h-[200px]">
+            <table class="screener-table w-full text-left border-collapse whitespace-nowrap text-xs">
+              <thead>
+                <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <th class="py-2 px-3">Period</th>
+                  <th class="py-2 px-3 text-right">ไม้</th>
+                  <th class="py-2 px-3 text-center">W/L</th>
+                  <th class="py-2 px-3 text-right">Win%</th>
+                  <th class="py-2 px-3 text-right">Net P&amp;L (฿)</th>
+                  <th class="py-2 px-3 text-right">Avg%</th>
+                </tr>
+              </thead>
+              <tbody id="perf-period-tbody" class="divide-y divide-slate-800/70">
+                <tr><td colspan="6" class="py-6 text-center text-slate-500">กำลังโหลด...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- P&L Per Stock Table -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <i data-lucide="layers" class="w-4 h-4 text-amber-400"></i>
+            <h3 class="text-sm font-semibold text-white">ผลกำไร / ขาดทุน แยกรายหุ้น (P&amp;L by Symbol)</h3>
+            <span id="perf-sym-count" class="text-[11px] font-mono-num text-slate-400 bg-slate-800 px-2 py-0.5 rounded-full">0 ตัว</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="perf-sym-search" type="text" placeholder="ค้นหาหุ้น..." class="bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-lg px-2.5 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none w-32" />
+            <select id="perf-sym-sort" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none">
+              <option value="pnl_desc">กำไรมาก → น้อย</option>
+              <option value="pnl_asc">ขาดทุนมาก → น้อย</option>
+              <option value="wr_desc">Win Rate สูง → ต่ำ</option>
+              <option value="trades_desc">จำนวนไม้มาก → น้อย</option>
+              <option value="avg_pct_desc">Avg% สูง → ต่ำ</option>
+            </select>
+          </div>
+        </div>
+        <div class="overflow-x-auto max-h-[320px]">
+          <table class="screener-table w-full text-left border-collapse whitespace-nowrap text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">Symbol</th>
+                <th class="py-2.5 px-3 text-right">Trades</th>
+                <th class="py-2.5 px-3 text-center">W / L / BE</th>
+                <th class="py-2.5 px-3 text-right">Win Rate</th>
+                <th class="py-2.5 px-3 text-right">Total Vol</th>
+                <th class="py-2.5 px-3 text-right">Net P&amp;L (THB)</th>
+                <th class="py-2.5 px-3 text-right">Avg %</th>
+                <th class="py-2.5 px-3 text-right">Best / Worst %</th>
+                <th class="py-2.5 px-3 text-right">Hold (วัน)</th>
+                <th class="py-2.5 px-3">ปิดล่าสุด</th>
+              </tr>
+            </thead>
+            <tbody id="perf-symbol-tbody" class="divide-y divide-slate-800/70">
+              <tr><td colspan="10" class="py-8 text-center text-slate-500">กำลังโหลด...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Trade History & Order Log Section -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <!-- Sub-tabs -->
+          <div class="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+            <button data-perf-subtab="trades" class="perf-subtab-btn px-3 py-1 rounded-md text-xs font-medium bg-emerald-500/20 text-emerald-300 transition">ประวัติปิดไม้ (Closed Trades)</button>
+            <button data-perf-subtab="orders" class="perf-subtab-btn px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-slate-200 transition">ประวัติคำสั่ง (Order Log)</button>
+          </div>
+
+          <!-- Closed Trades Filters -->
+          <div id="perf-trades-filters" class="flex flex-wrap items-center gap-2">
+            <input id="perf-trades-symbol" type="text" placeholder="Symbol..." class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 w-28 focus:outline-none" />
+            <select id="perf-trades-result" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none">
+              <option value="ALL">ทุกผลลัพธ์</option>
+              <option value="WIN">กำไร (WIN)</option>
+              <option value="LOSS">ขาดทุน (LOSS)</option>
+              <option value="BE">เสมอตัว (BE)</option>
+            </select>
+            <button id="perf-trades-csv-btn" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-400 flex items-center gap-1 transition">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i><span>CSV</span>
+            </button>
+          </div>
+
+          <!-- Orders Filters -->
+          <div id="perf-orders-filters" class="hidden flex-wrap items-center gap-2">
+            <input id="perf-orders-symbol" type="text" placeholder="Symbol..." class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 w-28 focus:outline-none" />
+            <select id="perf-orders-side" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none">
+              <option value="ALL">ทุกฝั่ง (Side)</option>
+              <option value="BUY">BUY</option>
+              <option value="SELL">SELL</option>
+            </select>
+            <select id="perf-orders-status" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 focus:outline-none">
+              <option value="ALL">ทุกสถานะ</option>
+              <option value="FILLED">FILLED</option>
+              <option value="EXPIRED">EXPIRED</option>
+              <option value="CANCELLED">CANCELLED</option>
+              <option value="PENDING">PENDING</option>
+              <option value="REJECTED">REJECTED</option>
+            </select>
+            <button id="perf-orders-csv-btn" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-medium text-emerald-400 flex items-center gap-1 transition">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i><span>CSV</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Closed Trades Table -->
+        <div id="perf-trades-wrap" class="overflow-x-auto max-h-[420px]">
+          <table class="screener-table w-full text-left border-collapse whitespace-nowrap text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">วันปิด</th>
+                <th class="py-2.5 px-3">Symbol</th>
+                <th class="py-2.5 px-3">วันเข้า</th>
+                <th class="py-2.5 px-3 text-right">ถือ (วัน)</th>
+                <th class="py-2.5 px-3 text-right">Vol</th>
+                <th class="py-2.5 px-3 text-right">Entry</th>
+                <th class="py-2.5 px-3 text-right">Exit</th>
+                <th class="py-2.5 px-3 text-right">P&amp;L (THB)</th>
+                <th class="py-2.5 px-3 text-right">P&amp;L (%)</th>
+                <th class="py-2.5 px-3">เหตุผลปิด</th>
+                <th class="py-2.5 px-3">Broker Order</th>
+              </tr>
+            </thead>
+            <tbody id="perf-trades-tbody" class="divide-y divide-slate-800/70">
+              <tr><td colspan="11" class="py-8 text-center text-slate-500">กำลังโหลดประวัติปิดไม้...</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Orders Log Table -->
+        <div id="perf-orders-wrap" class="hidden overflow-x-auto max-h-[420px]">
+          <table class="screener-table w-full text-left border-collapse whitespace-nowrap text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <th class="py-2.5 px-3">เวลาส่งคำสั่ง</th>
+                <th class="py-2.5 px-3">Symbol</th>
+                <th class="py-2.5 px-3">Side</th>
+                <th class="py-2.5 px-3">Type</th>
+                <th class="py-2.5 px-3 text-right">Vol</th>
+                <th class="py-2.5 px-3 text-right">Target</th>
+                <th class="py-2.5 px-3 text-right">Executed</th>
+                <th class="py-2.5 px-3">Status</th>
+                <th class="py-2.5 px-3">Broker Order</th>
+                <th class="py-2.5 px-3">หมายเหตุ</th>
+              </tr>
+            </thead>
+            <tbody id="perf-orders-tbody" class="divide-y divide-slate-800/70">
+              <tr><td colspan="10" class="py-8 text-center text-slate-500">กำลังโหลดประวัติคำสั่ง...</td></tr>
             </tbody>
           </table>
         </div>

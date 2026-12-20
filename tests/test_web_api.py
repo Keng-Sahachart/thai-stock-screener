@@ -110,6 +110,32 @@ class TestWebAPI(unittest.TestCase):
         self.assertIn("summary", data)
         self.assertIn("items", data)
 
+    def test_performance_endpoints(self):
+        s_resp = self.client.get("/api/performance/summary")
+        self.assertEqual(s_resp.status_code, 200)
+        s = s_resp.json()
+        for key in ("kpis", "equity_curve", "weekly", "monthly", "by_symbol"):
+            self.assertIn(key, s)
+        # Verify equity curve dates are strictly ascending & unique
+        dates = [pt["date"] for pt in s["equity_curve"]]
+        self.assertEqual(dates, sorted(set(dates)))
+
+        t_resp = self.client.get("/api/performance/trades?result=ALL")
+        self.assertEqual(t_resp.status_code, 200)
+        t = t_resp.json()
+        self.assertIn("total", t)
+        self.assertIn("items", t)
+
+        o_resp = self.client.get("/api/performance/orders?side=ALL&status=ALL")
+        self.assertEqual(o_resp.status_code, 200)
+        o = o_resp.json()
+        self.assertIn("total", o)
+        self.assertIn("items", o)
+
+        # Invalid enum params should return 422
+        self.assertEqual(self.client.get("/api/performance/trades?result=INVALID").status_code, 422)
+        self.assertEqual(self.client.get("/api/performance/orders?side=INVALID").status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()
