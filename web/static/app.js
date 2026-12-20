@@ -12,7 +12,8 @@
     activePreset: 'uptrend', // Default active on load
     sortCol: 'macd_12_26_9_hist_accel_pct',
     sortDir: 'desc',
-    watchlist: new Set(JSON.parse(localStorage.getItem('tss_watchlist') || '[]')),
+    watchlist: new Set(),
+    customFilter: null,
 
     // Drawer & Chart state
     drawerSymbol: null,
@@ -106,8 +107,37 @@
     return res.json();
   }
 
-  function saveWatchlist() {
-    localStorage.setItem('tss_watchlist', JSON.stringify(Array.from(state.watchlist)));
+  async function loadPreferences() {
+    try {
+      const prefs = await fetchJson('/api/preferences');
+      if (Array.isArray(prefs.watchlist)) {
+        state.watchlist = new Set(prefs.watchlist.map((s) => String(s).trim().toUpperCase()).filter(Boolean));
+      }
+      state.customFilter = prefs.custom_filter && typeof prefs.custom_filter === 'object' ? prefs.custom_filter : null;
+      checkCustomPresetButton();
+      updatePresetCounts();
+      if (state.drawerSymbol) {
+        updateDrawerStarIcon();
+      }
+    } catch (e) {
+      console.error('Failed to load preferences from server:', e);
+    }
+  }
+
+  async function saveWatchlist() {
+    const symbols = Array.from(state.watchlist);
+    try {
+      const res = await fetch('/api/preferences/watchlist', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbols }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} (/api/preferences/watchlist)`);
+      }
+    } catch (e) {
+      console.error('Failed to save watchlist to server:', e);
+    }
   }
 
   function toggleWatchlist(symbol) {
@@ -365,7 +395,10 @@
     applyTabUi(initialRoute.tab, false);
 
     try {
-      const meta = await fetchJson('/api/filters/meta');
+      const [meta] = await Promise.all([
+        fetchJson('/api/filters/meta'),
+        loadPreferences(),
+      ]);
       state.meta = meta;
       populateFilterMeta(meta);
 
@@ -745,15 +778,23 @@
       ema20_50: $('filter-ema20-50').checked,
       ema50_200: $('filter-ema50-200').checked,
     };
-    localStorage.setItem('tss_custom_filter', JSON.stringify(data));
+    state.customFilter = data;
     checkCustomPresetButton();
+    fetch('/api/preferences/custom-filter', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filter: data }),
+    }).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status} (/api/preferences/custom-filter)`);
+    }).catch((e) => {
+      console.error('Failed to save custom filter to server:', e);
+    });
   }
 
   function loadCustomFilterPreset() {
-    const raw = localStorage.getItem('tss_custom_filter');
-    if (!raw) return;
+    const d = state.customFilter;
+    if (!d) return;
     try {
-      const d = JSON.parse(raw);
       $('filter-search').value = d.search || '';
       $('filter-sector').value = d.sector || '';
       $('filter-min-turnover').value = d.minTurnover || '';
@@ -783,7 +824,7 @@
   function checkCustomPresetButton() {
     const btn = $('load-custom-preset-btn');
     if (!btn) return;
-    if (localStorage.getItem('tss_custom_filter')) {
+    if (state.customFilter) {
       btn.classList.remove('hidden');
     } else {
       btn.classList.add('hidden');
