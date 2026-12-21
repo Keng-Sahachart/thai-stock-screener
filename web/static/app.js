@@ -2136,8 +2136,26 @@
     });
 
     // Manual Buy Order Form handlers
-    ['order-price', 'order-volume'].forEach((id) => {
-      $(id)?.addEventListener('input', updateOrderEstimatedCost);
+    $('order-price')?.addEventListener('input', () => {
+      if (orderSlMode === 'auto') {
+        applyAutoSlToOrderForm();
+      } else {
+        updateOrderSlHint();
+      }
+      updateOrderEstimatedCost();
+    });
+    $('order-volume')?.addEventListener('input', updateOrderEstimatedCost);
+    $('order-sl')?.addEventListener('input', () => {
+      const raw = $('order-sl')?.value?.trim();
+      setOrderSlMode(raw ? 'custom' : 'auto', false);
+      updateOrderSlHint();
+    });
+    $('btn-order-sl-auto')?.addEventListener('click', () => {
+      const nextMode = orderSlMode === 'auto' ? 'custom' : 'auto';
+      setOrderSlMode(nextMode, true);
+      if (nextMode === 'custom') {
+        $('order-sl')?.focus();
+      }
     });
     $('btn-order-vol-minus')?.addEventListener('click', () => adjustOrderVolume(-100));
     $('btn-order-vol-plus')?.addEventListener('click', () => adjustOrderVolume(100));
@@ -2148,7 +2166,110 @@
   }
 
   // ==================== MANUAL BUY ORDER FORM ====================
-  let orderContextCache = { fee_buffer_pct: 0.0025, mode: 'DRY_RUN', is_dry_run: true };
+  let orderContextCache = {
+    fee_buffer_pct: 0.0025,
+    mode: 'DRY_RUN',
+    is_dry_run: true,
+    risk_config: { quote_type: 'EQUITY', atr_multiplier: 2.0, min_stop_pct: 4.0, max_stop_pct: 5.5 },
+  };
+  let orderSlMode = 'auto'; // 'auto' | 'custom'
+
+  function getSetTickSize(price, direction = 1) {
+    const checkP = direction > 0 ? price : Math.round((price - 0.0001) * 10000) / 10000;
+    if (checkP < 2.0) return 0.01;
+    if (checkP < 10.0) return 0.02;
+    if (checkP < 25.0) return 0.05;
+    if (checkP < 50.0) return 0.10;
+    if (checkP < 100.0) return 0.25;
+    if (checkP < 200.0) return 0.50;
+    if (checkP < 400.0) return 1.00;
+    return 2.00;
+  }
+
+  function roundDownToTick(price) {
+    if (!isNum(price) || price <= 0) return 0;
+    const tick = getSetTickSize(price, 1);
+    const rounded = Math.floor((price + 1e-9) / tick) * tick;
+    return Math.max(0.01, Math.round(rounded * 100) / 100);
+  }
+
+  function computeAutoStopLoss(buyPrice, atr14) {
+    if (!isNum(buyPrice) || buyPrice <= 0) return null;
+    const rc = orderContextCache.risk_config || {};
+    const mult = Number(rc.atr_multiplier ?? 2.0);
+    const minPct = Number(rc.min_stop_pct ?? 4.0);
+    const maxPct = Number(rc.max_stop_pct ?? 5.5);
+
+    let finalSl;
+    if (isNum(atr14) && atr14 > 0) {
+      const calcSl = buyPrice - atr14 * mult;
+      const lossPct = ((buyPrice - calcSl) / buyPrice) * 100.0;
+      if (lossPct < minPct) {
+        finalSl = buyPrice * (1.0 - minPct / 100.0);
+      } else if (lossPct > maxPct) {
+        finalSl = buyPrice * (1.0 - maxPct / 100.0);
+      } else {
+        finalSl = calcSl;
+      }
+    } else {
+      finalSl = buyPrice * 0.95;
+    }
+    return roundDownToTick(finalSl);
+  }
+
+  function setOrderSlMode(mode, recalc = false) {
+    orderSlMode = mode === 'custom' ? 'custom' : 'auto';
+    const btn = $('btn-order-sl-auto');
+    if (btn) {
+      if (orderSlMode === 'auto') {
+        btn.textContent = 'Auto';
+        btn.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 transition';
+      } else {
+        btn.textContent = 'Custom';
+        btn.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 transition';
+      }
+    }
+    if (recalc && orderSlMode === 'auto') {
+      applyAutoSlToOrderForm();
+    } else {
+      updateOrderSlHint();
+    }
+  }
+
+  function applyAutoSlToOrderForm() {
+    const price = Number($('order-price')?.value || 0);
+    const atr14 = isNum(state.drawerDetail?.snapshot?.atr14) ? Number(state.drawerDetail.snapshot.atr14) : null;
+    const autoSl = computeAutoStopLoss(price, atr14);
+    if ($('order-sl')) {
+      $('order-sl').value = autoSl && autoSl > 0 ? autoSl.toFixed(2) : '';
+    }
+    updateOrderSlHint();
+  }
+
+  function updateOrderSlHint() {
+    const el = $('order-sl-hint');
+    if (!el) return;
+    const price = Number($('order-price')?.value || 0);
+    const sl = Number($('order-sl')?.value || 0);
+    const rc = orderContextCache.risk_config || {};
+    const minPct = Number(rc.min_stop_pct ?? 4.0);
+    const maxPct = Number(rc.max_stop_pct ?? 5.5);
+    if (price > 0 && sl > 0 && sl < price) {
+      const pct = ((sl - price) / price) * 100.0;
+      const suffix = orderSlMode === 'auto'
+        ? `Auto (${minPct.toFixed(1)}–${maxPct.toFixed(1)}%)`
+        : 'Custom';
+      el.textContent = `${pct.toFixed(2)}% • ${suffix}`;
+      el.className = orderSlMode === 'auto'
+        ? 'block text-[10px] text-emerald-400/80 mt-0.5 truncate'
+        : 'block text-[10px] text-amber-400/80 mt-0.5 truncate';
+    } else {
+      el.textContent = orderSlMode === 'auto'
+        ? `Auto (${minPct.toFixed(1)}–${maxPct.toFixed(1)}%)`
+        : 'กรอกราคา SL < ราคาซื้อ';
+      el.className = 'block text-[10px] text-slate-500 mt-0.5 truncate';
+    }
+  }
 
   function updateOrderEstimatedCost() {
     const price = Number($('order-price')?.value || 0);
@@ -2187,6 +2308,7 @@
     const sl = parseFloat(slText);
     if (sl > 0 && $('order-sl')) {
       $('order-sl').value = sl.toFixed(2);
+      setOrderSlMode('custom', false);
     }
     resetOrderConfirmStep();
     updateOrderEstimatedCost();
@@ -2261,6 +2383,11 @@
           warnEl.classList.add('hidden');
         }
       }
+      if (orderSlMode === 'auto') {
+        applyAutoSlToOrderForm();
+      } else {
+        updateOrderSlHint();
+      }
       updateOrderEstimatedCost();
     } catch (err) {
       console.error('Order context fetch error:', err);
@@ -2278,11 +2405,7 @@
     if ($('order-volume')) {
       $('order-volume').value = 100;
     }
-    const slText = ($('calc-out-sl')?.textContent || '').replace(/[^\d.]/g, '');
-    const sl = parseFloat(slText);
-    if ($('order-sl')) {
-      $('order-sl').value = sl > 0 ? sl.toFixed(2) : '';
-    }
+    setOrderSlMode('auto', true);
     updateOrderEstimatedCost();
     if (snap.symbol) {
       loadOrderContext(snap.symbol);
@@ -2294,8 +2417,8 @@
     const price = Number($('order-price')?.value || 0);
     const volume = parseInt($('order-volume')?.value || '0', 10);
     const slRaw = $('order-sl')?.value?.trim();
-    const stop_loss = slRaw ? Number(slRaw) : null;
-    const atr14 = isNum(state.drawerData?.snapshot?.atr14) ? Number(state.drawerData.snapshot.atr14) : null;
+    const stop_loss = (orderSlMode === 'custom' && slRaw) ? Number(slRaw) : null;
+    const atr14 = isNum(state.drawerDetail?.snapshot?.atr14) ? Number(state.drawerDetail.snapshot.atr14) : null;
 
     const yesBtn = $('btn-order-confirm-yes');
     const resEl = $('order-result-banner');

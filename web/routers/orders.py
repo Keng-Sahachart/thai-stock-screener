@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field
 from telegram import Bot
 from telegram.request import HTTPXRequest
 
+from core.position_tracker import calculate_initial_stop_loss
 from core.tick_utils import round_to_tick
 from execution.order_manager import load_config, place_buy_order
-from execution.settrade_executor import recalculate_stop_loss
 from risk_manager import is_market_trading_time
 from web.db import get_cursor
 
@@ -52,10 +52,27 @@ def get_order_context(symbol: str = Query(..., min_length=1, max_length=20)):
     max_trades = int(budget_cfg.get("max_trades_per_day", 3))
     max_amount = float(budget_cfg.get("max_amount_per_day_thb", 8000.0))
     fee_buffer = float(budget_cfg.get("fee_buffer_pct", 0.0025))
-    check_market = bool(config.get("risk_management", {}).get("check_market_hours", True))
+    risk_cfg = config.get("risk_management", {})
+    safety_clamp = risk_cfg.get("safety_clamp", {})
+    min_stop_pct = float(safety_clamp.get("min_stop_pct", 4.0))
+    max_stop_pct = float(safety_clamp.get("max_stop_pct", 5.5))
+    atr_mult_map = risk_cfg.get("atr_multiplier", {})
+    check_market = bool(risk_cfg.get("check_market_hours", True))
     is_open, market_reason = is_market_trading_time()
 
     with get_cursor() as cur:
+        cur.execute(
+            """
+            SELECT quote_type
+            FROM public.master_stock_classification
+            WHERE UPPER(symbol) = %s
+            LIMIT 1
+            """,
+            (sym,),
+        )
+        cls_row = cur.fetchone()
+        quote_type = (cls_row["quote_type"] if cls_row and cls_row["quote_type"] else "EQUITY")
+        atr_multiplier = float(atr_mult_map.get(quote_type, atr_mult_map.get("DEFAULT", 2.0)))
         cur.execute(
             """
             SELECT line_available
@@ -119,6 +136,12 @@ def get_order_context(symbol: str = Query(..., min_length=1, max_length=20)):
         "is_market_open": is_open,
         "market_reason": market_reason,
         "pending_orders": pending_orders,
+        "risk_config": {
+            "quote_type": quote_type,
+            "atr_multiplier": atr_multiplier,
+            "min_stop_pct": min_stop_pct,
+            "max_stop_pct": max_stop_pct,
+        },
     }
 
 
@@ -133,12 +156,25 @@ async def submit_manual_buy(payload: BuyOrderRequest):
     if buy_price <= 0:
         raise HTTPException(status_code=400, detail="ราคาเสนอซื้อไม่ถูกต้อง")
 
+    config = load_config()
     if payload.stop_loss is not None and 0 < payload.stop_loss < buy_price:
         sl_plan = round_to_tick(payload.stop_loss, mode="down")
     else:
-        sl_plan = recalculate_stop_loss(buy_price, payload.atr14)
+        with get_cursor() as cur:
+            cur.execute(
+                """
+                SELECT quote_type
+                FROM public.master_stock_classification
+                WHERE UPPER(symbol) = %s
+                LIMIT 1
+                """,
+                (sym,),
+            )
+            cls_row = cur.fetchone()
+            quote_type = (cls_row["quote_type"] if cls_row and cls_row["quote_type"] else "EQUITY")
+        sl_raw = calculate_initial_stop_loss(buy_price, payload.atr14, quote_type, config)
+        sl_plan = round_to_tick(sl_raw, mode="down")
 
-    config = load_config()
     is_dry_run = bool(config.get("trading_mode", {}).get("dry_run", True))
     mode_label = "DRY_RUN" if is_dry_run else "LIVE"
     fee_buffer = float(config.get("budget_limits", {}).get("fee_buffer_pct", 0.0025))

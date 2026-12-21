@@ -1063,8 +1063,14 @@
             </div>
           </div>
           <div>
-            <label for="order-sl" class="block text-[11px] text-slate-400 mb-1">Initial SL Plan (THB)</label>
+            <div class="flex items-center justify-between gap-1 mb-1">
+              <label for="order-sl" class="block text-[11px] text-slate-400">Initial SL Plan (THB)</label>
+              <button id="btn-order-sl-auto" type="button" title="สลับระหว่างคำนวณ Auto ตามระบบ กับกรอกเอง (Custom)" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 transition">
+                Auto
+              </button>
+            </div>
             <input id="order-sl" type="number" step="0.01" min="0" placeholder="อัตโนมัติ" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono-num text-rose-300 focus:outline-none focus:border-emerald-500" />
+            <span id="order-sl-hint" class="block text-[10px] text-slate-500 mt-0.5 truncate">—</span>
           </div>
           <div class="bg-slate-950/70 rounded-lg px-2.5 py-1.5">
             <span class="text-[10px] text-slate-400 block">มูลค่าโดยประมาณ (รวมค่าธรรมเนียม)</span>
