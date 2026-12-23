@@ -12,36 +12,37 @@ DESCRIPTION : คำนวณ Tick Size และปรับราคาขึ�
 from decimal import Decimal, ROUND_HALF_UP, ROUND_FLOOR, ROUND_CEILING
 
 
+# Single Source of Truth สำหรับตาราง Tick Size ของ SET (มีผล 16 พ.ย. 2569)
+# รูปแบบ: (ราคาเพดานไม่รวมค่านั้น หรือ None สำหรับช่วงบนสุด, ขนาด Tick)
+TICK_SIZE_TABLE = (
+    (2.0, 0.01),     # < 2.00
+    (10.0, 0.02),    # 2.00 - < 10.00 (ช่วง 5.00-<10.00 ปรับจาก 0.05 เป็น 0.02)
+    (25.0, 0.05),    # 10.00 - < 25.00 (ปรับจาก 0.10 เป็น 0.05)
+    (50.0, 0.10),    # 25.00 - < 50.00 (ปรับจาก 0.25 เป็น 0.10)
+    (100.0, 0.25),   # 50.00 - < 100.00
+    (200.0, 0.50),   # 100.00 - < 200.00
+    (400.0, 1.00),   # 200.00 - < 400.00
+    (None, 2.00),    # >= 400.00
+)
+
+
+def get_tick_size_table_payload() -> list[dict]:
+    """คืนค่าตาราง Tick Size ในรูปแบบ JSON-serializable สำหรับส่งให้ Web Frontend ใช้ร่วมกัน"""
+    return [{"max_price": max_p, "tick": tick} for max_p, tick in TICK_SIZE_TABLE]
+
+
 def get_tick_size(price: float, direction: int = 1) -> float:
     """
-    คืนค่าขนาดช่องราคา (Tick) ตามกฎ SET ฉบับปรับปรุง (มีผล 16 พ.ย. 2569)
+    คืนค่าขนาดช่องราคา (Tick) ตามตาราง TICK_SIZE_TABLE (SET มีผล 16 พ.ย. 2569)
     โดยพิจารณาทิศทางการขยับราคา:
-      - < 2.00          : 0.01
-      - 2.00 - < 10.00  : 0.02  (ช่วง 5.00-<10.00 ปรับจาก 0.05 เป็น 0.02)
-      - 10.00 - < 25.00 : 0.05  (ปรับจาก 0.10 เป็น 0.05)
-      - 25.00 - < 50.00 : 0.10  (ปรับจาก 0.25 เป็น 0.10)
-      - 50.00 - < 100.00: 0.25
-      - 100.00 - < 200.00: 0.50
-      - 200.00 - < 400.00: 1.00
-      - >= 400.00       : 2.00
+      - direction > 0: ใช้ราคาปัจจุบัน
+      - direction < 0: ถอยลงเล็กน้อยเพื่อให้จุดขอบช่วงราคา (เช่น 10.00) ใช้ tick ของช่วงล่าง
     """
     check_p = price if direction > 0 else round(price - 0.0001, 4)
-    if check_p < 2.0:
-        return 0.01
-    elif check_p < 10.0:
-        return 0.02
-    elif check_p < 25.0:
-        return 0.05
-    elif check_p < 50.0:
-        return 0.10
-    elif check_p < 100.0:
-        return 0.25
-    elif check_p < 200.0:
-        return 0.50
-    elif check_p < 400.0:
-        return 1.00
-    else:
-        return 2.00
+    for max_p, tick in TICK_SIZE_TABLE:
+        if max_p is None or check_p < max_p:
+            return tick
+    return TICK_SIZE_TABLE[-1][1]
 
 
 def round_to_tick(price: float, mode: str = "nearest") -> float:

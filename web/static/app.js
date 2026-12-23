@@ -2137,6 +2137,7 @@
 
     // Manual Buy Order Form handlers
     $('order-price')?.addEventListener('input', () => {
+      syncOrderInputTickSteps();
       if (orderSlMode === 'auto') {
         applyAutoSlToOrderForm();
       } else {
@@ -2146,6 +2147,7 @@
     });
     $('order-volume')?.addEventListener('input', updateOrderEstimatedCost);
     $('order-sl')?.addEventListener('input', () => {
+      syncOrderInputTickSteps();
       const raw = $('order-sl')?.value?.trim();
       setOrderSlMode(raw ? 'custom' : 'auto', false);
       updateOrderSlHint();
@@ -2170,20 +2172,33 @@
     fee_buffer_pct: 0.0025,
     mode: 'DRY_RUN',
     is_dry_run: true,
+    tick_size_table: [],
     risk_config: { quote_type: 'EQUITY', atr_multiplier: 2.0, min_stop_pct: 4.0, max_stop_pct: 5.5 },
   };
   let orderSlMode = 'auto'; // 'auto' | 'custom'
 
   function getSetTickSize(price, direction = 1) {
     const checkP = direction > 0 ? price : Math.round((price - 0.0001) * 10000) / 10000;
-    if (checkP < 2.0) return 0.01;
-    if (checkP < 10.0) return 0.02;
-    if (checkP < 25.0) return 0.05;
-    if (checkP < 50.0) return 0.10;
-    if (checkP < 100.0) return 0.25;
-    if (checkP < 200.0) return 0.50;
-    if (checkP < 400.0) return 1.00;
-    return 2.00;
+    const table = Array.isArray(orderContextCache.tick_size_table) ? orderContextCache.tick_size_table : [];
+    for (const row of table) {
+      if (row.max_price === null || row.max_price === undefined || checkP < Number(row.max_price)) {
+        return Number(row.tick);
+      }
+    }
+    return 0.01;
+  }
+
+  function syncOrderInputTickSteps() {
+    const priceEl = $('order-price');
+    if (priceEl) {
+      const p = Number(priceEl.value || 0);
+      priceEl.step = (p > 0 ? getSetTickSize(p, 1) : 0.01).toFixed(2);
+    }
+    const slEl = $('order-sl');
+    if (slEl) {
+      const sl = Number(slEl.value || 0);
+      slEl.step = (sl > 0 ? getSetTickSize(sl, 1) : 0.01).toFixed(2);
+    }
   }
 
   function roundDownToTick(price) {
@@ -2243,6 +2258,7 @@
     if ($('order-sl')) {
       $('order-sl').value = autoSl && autoSl > 0 ? autoSl.toFixed(2) : '';
     }
+    syncOrderInputTickSteps();
     updateOrderSlHint();
   }
 
@@ -2310,6 +2326,7 @@
       $('order-sl').value = sl.toFixed(2);
       setOrderSlMode('custom', false);
     }
+    syncOrderInputTickSteps();
     resetOrderConfirmStep();
     updateOrderEstimatedCost();
   }
@@ -2386,6 +2403,7 @@
       if (orderSlMode === 'auto') {
         applyAutoSlToOrderForm();
       } else {
+        syncOrderInputTickSteps();
         updateOrderSlHint();
       }
       updateOrderEstimatedCost();
@@ -2406,6 +2424,7 @@
       $('order-volume').value = 100;
     }
     setOrderSlMode('auto', true);
+    syncOrderInputTickSteps();
     updateOrderEstimatedCost();
     if (snap.symbol) {
       loadOrderContext(snap.symbol);

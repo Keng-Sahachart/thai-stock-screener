@@ -11,7 +11,7 @@ from telegram import Bot
 from telegram.request import HTTPXRequest
 
 from core.position_tracker import calculate_initial_stop_loss
-from core.tick_utils import round_to_tick
+from core.tick_utils import get_tick_size_table_payload, round_to_tick
 from execution.order_manager import load_config, place_buy_order
 from risk_manager import is_market_trading_time
 from web.db import get_cursor
@@ -136,6 +136,7 @@ def get_order_context(symbol: str = Query(..., min_length=1, max_length=20)):
         "is_market_open": is_open,
         "market_reason": market_reason,
         "pending_orders": pending_orders,
+        "tick_size_table": get_tick_size_table_payload(),
         "risk_config": {
             "quote_type": quote_type,
             "atr_multiplier": atr_multiplier,
