@@ -421,6 +421,7 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                 if action == "wait_mkt_app":
                     signal_id = int(data[1])
                     shares = int(data[2])
+                    custom_price = float(data[3]) if len(data) > 3 else None
                     cur.execute("""
                         SELECT s.*, i.atr14
                         FROM public.bot_trade_signals s
@@ -433,10 +434,17 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                         await query.answer("⚠️ ไม่พบข้อมูลสัญญาณนี้", show_alert=True)
                         return
                     sym = sig["symbol"]
-                    price = float(sig["trigger_price"])
-                    sl = float(sig["stop_loss_plan"])
+                    base_price = float(sig["trigger_price"])
+                    if custom_price is not None and abs(custom_price - base_price) >= 0.005:
+                        from core.tick_utils import round_to_tick
+                        price = round_to_tick(custom_price, mode="nearest")
+                        sl = recalculate_stop_loss(price)
+                        src_type = "USER_FIXED"
+                    else:
+                        price = base_price
+                        sl = float(sig["stop_loss_plan"])
+                        src_type = "USER_MARKET"
                     atr_val = float(sig["atr14"]) if sig.get("atr14") else None
-                    src_type = "USER_MARKET"
                 else:
                     signal_id = None
                     sym = data[1].upper()
@@ -993,10 +1001,11 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
     conn = get_db_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            # 1. การปรับจำนวนหุ้น (adj:signal_id:new_shares)
-            if action == "adj":
+            # 1. การปรับจำนวนหุ้นหรือราคา (adj:signal_id:new_shares[:price], adjp:signal_id:shares:new_price)
+            if action in ("adj", "adjp"):
                 signal_id = int(data[1])
                 target_shares = int(data[2])
+                custom_price = float(data[3]) if len(data) > 3 else None
 
                 # กฎความปลอดภัย 1: ห้ามต่ำกว่า Board Lot 100 หุ้น
                 if target_shares < 100:
@@ -1015,7 +1024,14 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                 if not sig:
                     await query.answer("⚠️ ไม่พบข้อมูลสัญญาณนี้", show_alert=True)
                     return
-                p = float(sig["trigger_price"])
+                if custom_price is not None:
+                    from core.tick_utils import round_to_tick
+                    p = round_to_tick(custom_price, mode="nearest")
+                    if p <= 0:
+                        await query.answer("⚠️ ราคาไม่ถูกต้อง", show_alert=True)
+                        return
+                else:
+                    p = float(sig["trigger_price"])
                 sym = sig["symbol"]
                 est_cost = target_shares * p * 1.0025
 
@@ -1032,10 +1048,11 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                 new_kbd = build_trade_keyboard(signal_id, target_shares, p, symbol=sym)
                 await query.edit_message_reply_markup(reply_markup=new_kbd)
 
-            # 2. กดอนุมัติการซื้อ (app:signal_id:shares)
+            # 2. กดอนุมัติการซื้อ (app:signal_id:shares[:price])
             elif action == "app":
                 signal_id = int(data[1])
                 final_shares = int(data[2])
+                custom_price = float(data[3]) if len(data) > 3 else None
 
                 # ดึงสัญญาณพร้อม Join หาค่า ATR14 และตรวจเช็คสถานะการหมดอายุ (Auto-Expire)
                 cur.execute("""
@@ -1071,8 +1088,18 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                     )
                     return
 
-                p = float(sig["trigger_price"])
-                sl = float(sig["stop_loss_plan"])
+                base_price = float(sig["trigger_price"])
+                if custom_price is not None:
+                    from core.tick_utils import round_to_tick
+                    p = round_to_tick(custom_price, mode="nearest")
+                    is_custom_price = abs(p - base_price) >= 0.005
+                else:
+                    p = base_price
+                    is_custom_price = False
+                if p <= 0:
+                    await query.answer("⚠️ ราคาไม่ถูกต้อง", show_alert=True)
+                    return
+                sl = recalculate_stop_loss(p) if is_custom_price else float(sig["stop_loss_plan"])
                 atr = float(sig["atr14"]) if sig.get("atr14") else None
                 est_cost = round(final_shares * p * 1.0025, 2)
 
@@ -1121,7 +1148,7 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                     target_price=p,
                     stop_loss_plan=sl,
                     atr14=atr,
-                    is_fixed_price=False
+                    is_fixed_price=is_custom_price
                 )
 
                 if exec_result.get("success"):
@@ -1153,13 +1180,15 @@ async def handle_signal_callback(update: Update, context: ContextTypes.DEFAULT_T
                     if exec_result.get("market_closed") and now_bkk.time() < _dtime(14, 32):
                         exec_after = compute_execute_after(now_bkk, delay_minutes=0)
                         exec_str = exec_after.strftime("%H:%M น.")
+                        price_desc = f"@ {p:.2f} บ." if is_custom_price else "(ราคาตลาดสด)"
+                        cb_wait = f"wait_mkt_app:{signal_id}:{final_shares}:{p:.2f}" if is_custom_price else f"wait_mkt_app:{signal_id}:{final_shares}"
                         ask_txt = (
                             f"⏸️ <b>ตลาดปิดทำการชั่วคราว ({sym})</b>\n"
                             f"• สาเหตุ: {html.escape(str(exec_result.get('error', '')))}\n\n"
-                            f"❓ <b>ต้องการให้ระบบรอตลาดเปิด ({exec_str}) แล้วส่งคำสั่งซื้อ {final_shares:,} หุ้น (ราคาตลาดสด) ให้อัตโนมัติไหมครับ?</b>"
+                            f"❓ <b>ต้องการให้ระบบรอตลาดเปิด ({exec_str}) แล้วส่งคำสั่งซื้อ {final_shares:,} หุ้น {price_desc} ให้อัตโนมัติไหมครับ?</b>"
                         )
                         ask_kbd = InlineKeyboardMarkup([
-                            [InlineKeyboardButton(f"⏳ รอตลาดเปิดแล้วส่งซ้ำ ({exec_str})", callback_data=f"wait_mkt_app:{signal_id}:{final_shares}")],
+                            [InlineKeyboardButton(f"⏳ รอตลาดเปิดแล้วส่งซ้ำ ({exec_str})", callback_data=cb_wait)],
                             [InlineKeyboardButton("❌ ไม่ต้องรอ (ยกเลิก)", callback_data=f"wait_mkt_no:{sym}")],
                         ])
                         await query.answer("⏸️ ตลาดปิดอยู่ — กดยืนยันเพื่อรอตลาดเปิด")

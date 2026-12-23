@@ -81,15 +81,23 @@ def build_trade_keyboard(signal_id: int, current_shares: int, price: float, pend
         ])
         return InlineKeyboardMarkup(keyboard)
 
+    from core.tick_utils import adjust_price_by_ticks
     cost = current_shares * price * 1.0025
+    p_down = adjust_price_by_ticks(price, -1)
+    p_up = adjust_price_by_ticks(price, 1)
     keyboard.extend([
         [
-            InlineKeyboardButton("➖ 100", callback_data=f"adj:{signal_id}:{current_shares - 100}"),
-            InlineKeyboardButton(f"📦 {current_shares:,} หุ้น ({cost:,.0f} บ.)", callback_data="noop"),
-            InlineKeyboardButton("➕ 100", callback_data=f"adj:{signal_id}:{current_shares + 100}")
+            InlineKeyboardButton("🔻 ราคา", callback_data=f"adjp:{signal_id}:{current_shares}:{p_down:.2f}"),
+            InlineKeyboardButton(f"💵 {price:.2f} บ.", callback_data="noop"),
+            InlineKeyboardButton("🔺 ราคา", callback_data=f"adjp:{signal_id}:{current_shares}:{p_up:.2f}")
         ],
         [
-            InlineKeyboardButton(f"✅ Approve ({cost:,.0f} บ.)", callback_data=f"app:{signal_id}:{current_shares}"),
+            InlineKeyboardButton("➖ 100", callback_data=f"adj:{signal_id}:{current_shares - 100}:{price:.2f}"),
+            InlineKeyboardButton(f"📦 {current_shares:,} หุ้น ({cost:,.0f} บ.)", callback_data="noop"),
+            InlineKeyboardButton("➕ 100", callback_data=f"adj:{signal_id}:{current_shares + 100}:{price:.2f}")
+        ],
+        [
+            InlineKeyboardButton(f"✅ Approve ({cost:,.0f} บ.)", callback_data=f"app:{signal_id}:{current_shares}:{price:.2f}"),
             InlineKeyboardButton("❌ Reject", callback_data=f"rej:{signal_id}")
         ]
     ])
@@ -545,7 +553,7 @@ async def scan_and_notify(
                     f"{budget_note}"
                     f"{queued_note}"
                     f"{pending_note}\n\n"
-                    + ("<i>กดปุ่ม ➖ / ➕ เพื่อปรับจำนวนหุ้นก่อนกด Approve</i>" if not pending_order else "<i>หุ้นนี้มีคำสั่งซื้อในระบบแล้ว</i>")
+                    + ("<i>กดปุ่ม 🔻 / 🔺 เพื่อปรับราคา หรือ ➖ / ➕ เพื่อปรับจำนวนหุ้นก่อนกด Approve</i>" if not pending_order else "<i>หุ้นนี้มีคำสั่งซื้อในระบบแล้ว</i>")
                 )
 
                 reply_markup = build_trade_keyboard(sig["id"], shares, p, pending_order=pending_order, symbol=sym)
