@@ -52,6 +52,18 @@ def get_db_connection():
         password=os.getenv("posql_password", "postgres")
     )
 
+async def send_telegram_safe(bot, chat_id, text: str, parse_mode: str = "HTML", retries: int = 3, delay: float = 3.0) -> bool:
+    for attempt in range(1, retries + 1):
+        try:
+            await bot.send_message(chat_id=chat_id, text=text, parse_mode=parse_mode)
+            return True
+        except Exception as e:
+            print(f"⚠️ [SELL MONITOR] ส่ง Telegram ไม่สำเร็จ (ครั้งที่ {attempt}/{retries}): {e}")
+            if attempt < retries:
+                await asyncio.sleep(delay)
+    return False
+
+
 def is_sell_enabled(trigger_type: str, controls: dict) -> bool:
     """ตรวจสอบว่าประเภทสัญญาณนี้เปิดให้สั่งขายอัตโนมัติหรือไม่"""
     if trigger_type == "HARD_CUT_LOSS":
@@ -127,6 +139,12 @@ async def check_and_execute_sells(ignore_market_hours: bool = False):
                     print(f"⏭️ ข้ามหุ้น {sym}: อยู่ใน excluded_symbols (ยกเว้นการขายอัตโนมัติ)")
                     continue
 
+                # 1.05 ข้าม TRAILING_STOP_HIT ระหว่างวันเมื่อใช้โหมด EOD_ONLY (ให้ run_eod_sync.py ตัดสินจากราคาปิดวันเท่านั้น)
+                trailing_eval_mode = config.get("risk_management", {}).get("trailing_eval_mode", "EOD_ONLY")
+                if trigger_type == "TRAILING_STOP_HIT" and trailing_eval_mode == "EOD_ONLY":
+                    print(f"⏭️ ข้าม {sym} (TRAILING_STOP_HIT): โหมด EOD_ONLY จะประเมินจากราคาปิดวันใน run_eod_sync")
+                    continue
+
                 # 1.1 ตรวจสอบว่ามีคำสั่งขายค้างรออยู่ในตลาดแล้วหรือไม่ ป้องกันการส่งซ้ำ (คำสั่งเป็น Day Order ตรวจเฉพาะของวันนี้)
                 cur.execute("""
                     SELECT order_id, broker_order_no, status, volume 
@@ -152,7 +170,7 @@ async def check_and_execute_sells(ignore_market_hours: bool = False):
                         f"• เงื่อนไขที่เข้าข่าย: <code>{trigger_type}</code>\n"
                         f"<i>(ระบบไม่ได้ส่งคำสั่งขาย เนื่องจากปิดสวิตช์ Auto-Sell สำหรับเงื่อนไขนี้)</i>"
                     )
-                    await bot.send_message(chat_id=CHAT_ID, text=alert_msg, parse_mode="HTML")
+                    await send_telegram_safe(bot, CHAT_ID, alert_msg, parse_mode="HTML")
                     print(f"🔔 ส่งแจ้งเตือน Alert-Only สำหรับ {sym} ({trigger_type})")
                     continue
 
@@ -181,11 +199,11 @@ async def check_and_execute_sells(ignore_market_hours: bool = False):
                         f"• Order No: <code>{res.get('broker_order_no', 'N/A')}</code>\n\n"
                         f"<i>(ส่งคำสั่งขายและบันทึกสถานะเรียบร้อยแล้ว)</i>"
                     )
-                    await bot.send_message(chat_id=CHAT_ID, text=msg, parse_mode="HTML")
+                    await send_telegram_safe(bot, CHAT_ID, msg, parse_mode="HTML")
                     print(f"✅ สั่งขาย {sym} สำเร็จเนื่องจาก {trigger_type}")
                 else:
                     err_msg = f"❌ เกิดข้อผิดพลาดในการขาย {sym}: {res.get('error')}"
-                    await bot.send_message(chat_id=CHAT_ID, text=err_msg)
+                    await send_telegram_safe(bot, CHAT_ID, err_msg, parse_mode=None)
                     print(err_msg)
 
             await notify_job_finish("Run Sell Monitor", elapsed_seconds=time.time() - start_t, summary=f"ตรวจสอบเสร็จสิ้น (พบเข้าข่าย {len(triggers)} ตัว, ส่งคำสั่งขาย {sold_count} ตัว)")

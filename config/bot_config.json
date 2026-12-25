@@ -8,7 +8,9 @@
         "enable_auto_stop_loss": true,
         "enable_auto_trailing_stop": true,
         "enable_auto_technical_sell": true,
-        "description": "สวิตช์ควบคุม: ถ้า false ระบบจะแค่แจ้งเตือนเข้า Telegram แต่ไม่ส่งคำสั่งขาย"
+        "description": "สวิตช์ควบคุม: ถ้า false ระบบจะแค่แจ้งเตือนเข้า Telegram แต่ไม่ส่งคำสั่งขาย",
+        "enable_auto_partial_tp": true,
+        "enable_auto_time_stop": true
     },
     "auto_buy_controls": {
         "enabled": false,
@@ -96,31 +98,34 @@
             "max_stop_pct_desc": "เพดานจำกัดขาดทุนเริ่มต้นสูงสุด"
         },
         "breakeven_stop": {
-            "desc": "ระบบยก Stop Loss มาล็อกเสมอตัว (Breakeven) เมื่อราคาทำ New High กำไรถึงเป้าแรก",
+            "desc": "ระบบยก Stop Loss มาล็อกเสมอตัว (Breakeven) แบบยืนยันราคาปิด 2 วันติด เมื่อกำไรถึง +3.0% (ไม่บังคับ min_ticks)",
             "enabled": true,
-            "trigger_profit_pct": 2.0,
-            "trigger_profit_pct_desc": "เมื่อราคาทำ New High กำไรถึง 2.0% จะยก Trailing Stop มาล็อกเท่าทุนทันที",
+            "trigger_profit_pct": 3.0,
+            "trigger_profit_pct_desc": "เมื่อราคาปิดทำ New High กำไรถึง 3.0% จะยก Trailing Stop มาล็อกเท่าทุน +0.3%",
             "buffer_pct": 0.3,
-            "buffer_pct_desc": "ล็อกที่ราคา ทุน + 0.3% คลุมค่าคอมมิชชั่นซื้อขาย"
+            "buffer_pct_desc": "ล็อกที่ราคา ทุน + 0.3% คลุมค่าคอมมิชชั่นซื้อขาย",
+            "confirm_days": 2,
+            "confirm_days_desc": "ต้องปิดต่ำกว่าเส้น BE ติดกันกี่วันทำการจึงจะสั่งขาย (ลดโดนเขย่าวันเดียว)",
+            "min_ticks_above_entry": 0
         },
         "step_trailing_stop": {
-            "desc": "ระบบล็อกกำไรแบบขั้นบันได (%) เพื่อป้องกันหุ้นที่ค่อยๆ ขึ้น 2-5% แล้วไหลลงจนติดลบ",
-            "enabled": true,
+            "desc": "ปิดใช้งานชั่วคราว (เปลี่ยนมาใช้ Breakeven 2 วันติด + Dynamic Trailing จาก % แกว่งเฉลี่ยแทน)",
+            "enabled": false,
             "steps": [
                 {
                     "trigger_profit_pct": 2.0,
                     "lock_profit_pct": 0.5,
-                    "min_ticks_above_entry": 1
+                    "min_ticks_above_entry": 0
                 },
                 {
                     "trigger_profit_pct": 3.5,
                     "lock_profit_pct": 1.5,
-                    "min_ticks_above_entry": 1
+                    "min_ticks_above_entry": 0
                 },
                 {
                     "trigger_profit_pct": 5.0,
                     "lock_profit_pct": 3.0,
-                    "min_ticks_above_entry": 1
+                    "min_ticks_above_entry": 0
                 }
             ]
         },
@@ -134,6 +139,32 @@
             "ETF_desc": "หุ้นที่เป็น ETF",
             "MUTUALFUND": 3.0,
             "DEFAULT": 2.0
+        },
+        "trailing_eval_mode": "EOD_ONLY",
+        "trailing_eval_mode_desc": "EOD_ONLY = ประเมิน Trailing/BE/PartialTP/TimeStop เฉพาะราคาปิดวันใน run_eod_sync.py เพื่อป้องกันการโดนเขย่าหลุดระหว่างวัน",
+        "dynamic_trailing_stop": {
+            "desc": "เปิดโหมดตาม Peak แบบต่อเนื่องเมื่อราคาปิดแตะ +5.0% โดยใช้ 1.5 x (%แกว่งเฉลี่ย 14 วัน) และ clamp กรอบ 2.5% - 8.0%",
+            "enabled": true,
+            "trigger_profit_pct": 5.0,
+            "lock_profit_pct": 0.5,
+            "avg_range_days": 14,
+            "multiplier": 1.5,
+            "min_pct": 2.5,
+            "max_pct": 8.0
+        },
+        "partial_take_profit": {
+            "desc": "แบ่งขายทำกำไร 50% ที่ +3.5% สำหรับหุ้นที่ถือ >= 200 หุ้น ส่วนที่เหลือถือรันเทรนด์ต่อตาม Dynamic Trailing",
+            "enabled": true,
+            "trigger_profit_pct": 3.5,
+            "min_shares": 200,
+            "sell_ratio": 0.5,
+            "lock_be_buffer_pct": 0.3
+        },
+        "time_stop": {
+            "desc": "ปิดสถานะหุ้นนิ่งเมื่อถือครบ 15 วันทำการแล้วยังไม่เคยปิดบวกถึง +2.0% และยังไม่เปิด Trailing/ยังไม่แบ่งขาย",
+            "enabled": true,
+            "max_holding_days": 15,
+            "min_max_gain_pct": 2.0
         }
     },
     "excluded_symbols": [
