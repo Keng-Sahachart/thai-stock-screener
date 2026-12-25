@@ -13,7 +13,7 @@ from telegram import Bot
 from telegram.request import HTTPXRequest
 
 from core.position_tracker import calculate_initial_stop_loss
-from core.tick_utils import get_tick_size_table_payload, round_to_tick
+from core.tick_utils import get_tick_size, get_tick_size_table_payload, round_to_tick
 from execution.order_manager import load_config, place_buy_order
 from execution.settrade_executor import get_realtime_quote
 from risk_manager import is_market_trading_time
@@ -201,7 +201,19 @@ async def submit_manual_buy(payload: BuyOrderRequest):
     if payload.volume < 100 or payload.volume % 100 != 0:
         raise HTTPException(status_code=400, detail="จำนวนหุ้นต้องเป็นทวีคูณของ 100 (Lot 100) และไม่น้อยกว่า 100 หุ้น")
 
-    buy_price = round_to_tick(payload.price, mode="nearest")
+    raw_price = round(float(payload.price), 4)
+    tick = get_tick_size(raw_price, direction=1)
+    down_price = round_to_tick(raw_price, mode="down")
+    up_price = round_to_tick(raw_price, mode="up")
+    if abs(raw_price - down_price) > 1e-6:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"ราคาเสนอซื้อ {raw_price:.2f} บาท ไม่ตรง Tick Size ของ SET "
+                f"(ช่วงนี้ขั้นละ {tick:.2f} บาท) กรุณาใช้ราคา {down_price:.2f} หรือ {up_price:.2f} บาท"
+            ),
+        )
+    buy_price = down_price
     if buy_price <= 0:
         raise HTTPException(status_code=400, detail="ราคาเสนอซื้อไม่ถูกต้อง")
 

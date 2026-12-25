@@ -2138,12 +2138,21 @@
     // Manual Buy Order Form handlers
     $('order-price')?.addEventListener('input', () => {
       syncOrderInputTickSteps();
+      validateOrderPriceTickUI();
       if (orderSlMode === 'auto') {
         applyAutoSlToOrderForm();
       } else {
         updateOrderSlHint();
       }
       updateOrderEstimatedCost();
+    });
+    $('btn-order-snap-down')?.addEventListener('click', () => {
+      const check = checkOrderPriceTick(Number($('order-price')?.value || 0));
+      if (check.down > 0) applyPriceToOrderForm(check.down);
+    });
+    $('btn-order-snap-up')?.addEventListener('click', () => {
+      const check = checkOrderPriceTick(Number($('order-price')?.value || 0));
+      if (check.up > 0) applyPriceToOrderForm(check.up);
     });
     $('order-volume')?.addEventListener('input', updateOrderEstimatedCost);
     $('order-sl')?.addEventListener('input', () => {
@@ -2184,11 +2193,74 @@
   let orderSlMode = 'auto'; // 'auto' | 'custom'
   let orderLiveQuoteCache = null;
 
+  function checkOrderPriceTick(price) {
+    const p = Number(price || 0);
+    if (!isNum(p) || p <= 0) {
+      return { valid: false, tick: 0.01, down: 0, up: 0 };
+    }
+    const tick = getSetTickSize(p, 1);
+    const pCents = Math.round(p * 10000);
+    const tCents = Math.round(tick * 10000);
+    if (tCents <= 0) return { valid: true, tick: 0.01, down: p, up: p };
+    const rem = pCents % tCents;
+    if (rem === 0) {
+      return { valid: true, tick, down: p, up: p };
+    }
+    const down = Math.max(tick, Math.round((pCents - rem) / 100) / 100);
+    const up = Math.round((pCents - rem + tCents) / 100) / 100;
+    return { valid: false, tick, down, up };
+  }
+
+  function validateOrderPriceTickUI() {
+    const priceEl = $('order-price');
+    const hintEl = $('order-price-tick-hint');
+    const msgEl = $('order-price-tick-msg');
+    const downBtn = $('btn-order-snap-down');
+    const upBtn = $('btn-order-snap-up');
+    const submitBtn = $('btn-order-submit');
+    if (!priceEl) return { valid: true };
+
+    const p = Number(priceEl.value || 0);
+    const hasTable = Array.isArray(orderContextCache.tick_size_table) && orderContextCache.tick_size_table.length > 0;
+    if (p <= 0 || !hasTable) {
+      hintEl?.classList.add('hidden');
+      priceEl.classList.remove('border-amber-500');
+      priceEl.classList.add('border-slate-800');
+      if (submitBtn) submitBtn.disabled = false;
+      return { valid: p > 0 };
+    }
+
+    const res = checkOrderPriceTick(p);
+    if (res.valid) {
+      hintEl?.classList.add('hidden');
+      priceEl.classList.remove('border-amber-500');
+      priceEl.classList.add('border-slate-800');
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+      }
+    } else {
+      if (hintEl) hintEl.classList.remove('hidden');
+      if (msgEl) msgEl.textContent = `ไม่ตรง Tick ${res.tick.toFixed(2)} บ. กรุณาเลือก:`;
+      if (downBtn) downBtn.textContent = `ใช้ ${res.down.toFixed(2)}`;
+      if (upBtn) upBtn.textContent = `ใช้ ${res.up.toFixed(2)}`;
+      priceEl.classList.remove('border-slate-800');
+      priceEl.classList.add('border-amber-500');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.classList.add('opacity-50', 'cursor-not-allowed');
+      }
+      resetOrderConfirmStep();
+    }
+    return res;
+  }
+
   function applyPriceToOrderForm(rawPrice) {
     const p = Number(rawPrice || 0);
     if (!isNum(p) || p <= 0 || !$('order-price')) return;
     $('order-price').value = p.toFixed(2);
     syncOrderInputTickSteps();
+    validateOrderPriceTickUI();
     if (orderSlMode === 'auto') {
       applyAutoSlToOrderForm();
     } else {
@@ -2428,6 +2500,15 @@
       }
       return;
     }
+    const tickRes = checkOrderPriceTick(price);
+    if (Array.isArray(orderContextCache.tick_size_table) && orderContextCache.tick_size_table.length > 0 && !tickRes.valid) {
+      if (resEl) {
+        resEl.className = 'rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200';
+        resEl.textContent = `ราคา ${price.toFixed(2)} บาท ไม่ตรง Tick Size (${tickRes.tick.toFixed(2)} บาท) กรุณาเลือก ${tickRes.down.toFixed(2)} หรือ ${tickRes.up.toFixed(2)} บาท`;
+      }
+      validateOrderPriceTickUI();
+      return;
+    }
     if (resEl) resEl.className = 'hidden';
     const modeLabel = orderContextCache.mode || 'DRY_RUN';
     const labelEl = $('order-confirm-label');
@@ -2486,6 +2567,7 @@
         syncOrderInputTickSteps();
         updateOrderSlHint();
       }
+      validateOrderPriceTickUI();
       updateOrderEstimatedCost();
     } catch (err) {
       console.error('Order context fetch error:', err);

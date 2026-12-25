@@ -1072,6 +1072,13 @@
           <div>
             <label for="order-price" class="block text-[11px] text-slate-400 mb-1">ราคาเสนอซื้อ (THB)</label>
             <input id="order-price" type="number" step="0.01" min="0.01" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-500" />
+            <div id="order-price-tick-hint" class="hidden mt-1 space-y-1">
+              <span id="order-price-tick-msg" class="block text-[10px] text-amber-300 leading-tight"></span>
+              <div class="flex items-center gap-1">
+                <button id="btn-order-snap-down" type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono-num transition"></button>
+                <button id="btn-order-snap-up" type="button" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 text-[10px] font-mono-num transition"></button>
+              </div>
+            </div>
           </div>
           <div>
             <label for="order-volume" class="block text-[11px] text-slate-400 mb-1">จำนวนหุ้น (Lot 100)</label>
