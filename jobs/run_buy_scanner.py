@@ -28,6 +28,8 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 import time
 from core.signals.aggregator import run_signal_aggregator
+from core.tick_utils import round_to_tick
+from execution.settrade_executor import get_realtime_quote
 from bot.chart_generator import generate_stock_chart
 from core.job_notifier import notify_job_start, notify_job_finish
 from core.ai.router import evaluate_candidates, load_config
@@ -473,9 +475,27 @@ async def scan_and_notify(
             # =================================================================
             for sig in signals:
                 sym = sig["symbol"]
-                p = float(sig["trigger_price"])
+                p_signal = float(sig["trigger_price"])
                 shares = int(sig["recommended_shares"])
                 line_avail = float(sig["line_available"] or 0)
+
+                # ดึงราคาตลาดสด (Real-time) จาก Settrade เพื่อกำหนดราคาเสนอซื้อในการ์ด Telegram
+                live_quote = await asyncio.to_thread(get_realtime_quote, None, sym) or {}
+                live_last = float(live_quote.get("last", 0.0) or 0.0)
+                live_bid = float(live_quote.get("bid", 0.0) or 0.0)
+                live_offer = float(live_quote.get("offer", 0.0) or 0.0)
+                has_live = (live_offer > 0 or live_last > 0)
+                if has_live:
+                    raw_card_p = live_offer if live_offer > 0 else live_last
+                    p = round_to_tick(raw_card_p, mode="nearest")
+                    price_line = (
+                        f"• ราคาตลาดสด: <code>{live_last:.2f}</code> THB (Bid: <code>{live_bid:.2f}</code> / Offer: <code>{live_offer:.2f}</code>)\n"
+                        f"• ราคาเสนอซื้อ: <code>{p:.2f}</code> THB (ปิดสัญญาณ: <code>{p_signal:.2f}</code>) | SL Plan: <code>{float(sig['stop_loss_plan']):.2f}</code> THB\n"
+                    )
+                else:
+                    p = p_signal
+                    price_line = f"• ราคาปิด: <code>{p:.2f}</code> THB | SL Plan: <code>{float(sig['stop_loss_plan']):.2f}</code> THB\n"
+
                 cost = shares * p * (1.0 + fee_buffer_pct)
                 min_lot_cost = min_lot_size * p * (1.0 + fee_buffer_pct)
                 budget_note = ""
@@ -543,7 +563,7 @@ async def scan_and_notify(
 
                 caption = (
                     f"🚨 <b>ตรวจพบสัญญาณซื้อ: {sym}</b>\n"
-                    f"• ราคาปิด: <code>{p:.2f}</code> THB | SL Plan: <code>{float(sig['stop_loss_plan']):.2f}</code> THB\n"
+                    f"{price_line}"
                     f"• แหล่งสัญญาณ: <code>{html.escape(str(sig['signal_source']))}</code>\n"
                     f"• ประมาณการใช้เงิน: <code>{cost:,.2f}</code> THB\n"
                     f"• อำนาจซื้อคงเหลือ: <code>{line_avail:,.2f}</code> THB\n"

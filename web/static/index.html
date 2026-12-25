@@ -1047,6 +1047,25 @@
           </div>
         </div>
 
+        <div id="order-live-quote-bar" class="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2.5 py-2 text-[11px]">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span id="order-quote-source-badge" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700">กำลังโหลด...</span>
+            <button id="btn-order-quote-last" type="button" class="text-slate-300 hover:text-white transition" title="คลิกเพื่อใช้ราคา Last">
+              Last: <span id="order-quote-last" class="font-mono-num text-white font-semibold">—</span>
+            </button>
+            <button id="btn-order-quote-bid" type="button" class="text-slate-300 hover:text-emerald-300 transition" title="คลิกเพื่อใช้ราคา Bid">
+              Bid: <span id="order-quote-bid" class="font-mono-num text-emerald-300 font-semibold">—</span>
+            </button>
+            <button id="btn-order-quote-offer" type="button" class="text-slate-300 hover:text-amber-300 transition" title="คลิกเพื่อใช้ราคา Offer">
+              Offer: <span id="order-quote-offer" class="font-mono-num text-amber-300 font-semibold">—</span>
+            </button>
+            <span id="order-quote-time" class="text-[10px] text-slate-500">—</span>
+          </div>
+          <button id="btn-order-refresh-quote" type="button" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition text-[10px] font-medium">
+            ↻ รีเฟรชราคาสด
+          </button>
+        </div>
+
         <div id="order-pending-warning" class="hidden rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"></div>
 
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">

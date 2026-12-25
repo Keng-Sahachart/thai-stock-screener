@@ -2162,6 +2162,12 @@
     $('btn-order-vol-minus')?.addEventListener('click', () => adjustOrderVolume(-100));
     $('btn-order-vol-plus')?.addEventListener('click', () => adjustOrderVolume(100));
     $('btn-order-use-plan')?.addEventListener('click', applyTradePlanToOrderForm);
+    $('btn-order-refresh-quote')?.addEventListener('click', () => {
+      if (state.drawerSymbol) loadLiveQuote(state.drawerSymbol, { applyToPrice: true });
+    });
+    $('btn-order-quote-last')?.addEventListener('click', () => applyQuotePriceToOrder('last'));
+    $('btn-order-quote-bid')?.addEventListener('click', () => applyQuotePriceToOrder('bid'));
+    $('btn-order-quote-offer')?.addEventListener('click', () => applyQuotePriceToOrder('offer'));
     $('btn-order-submit')?.addEventListener('click', openOrderConfirmStep);
     $('btn-order-confirm-no')?.addEventListener('click', resetOrderConfirmStep);
     $('btn-order-confirm-yes')?.addEventListener('click', submitManualBuyOrder);
@@ -2176,6 +2182,80 @@
     risk_config: { quote_type: 'EQUITY', atr_multiplier: 2.0, min_stop_pct: 4.0, max_stop_pct: 5.5 },
   };
   let orderSlMode = 'auto'; // 'auto' | 'custom'
+  let orderLiveQuoteCache = null;
+
+  function applyPriceToOrderForm(rawPrice) {
+    const p = Number(rawPrice || 0);
+    if (!isNum(p) || p <= 0 || !$('order-price')) return;
+    $('order-price').value = p.toFixed(2);
+    syncOrderInputTickSteps();
+    if (orderSlMode === 'auto') {
+      applyAutoSlToOrderForm();
+    } else {
+      updateOrderSlHint();
+    }
+    updateOrderEstimatedCost();
+  }
+
+  function applyQuotePriceToOrder(field) {
+    const val = Number(orderLiveQuoteCache?.[field] || 0);
+    if (val > 0) {
+      applyPriceToOrderForm(val);
+    }
+  }
+
+  async function loadLiveQuote(symbol, { applyToPrice = true } = {}) {
+    if (!symbol) return;
+    const badge = $('order-quote-source-badge');
+    const refreshBtn = $('btn-order-refresh-quote');
+    const timeEl = $('order-quote-time');
+    if (badge) {
+      badge.textContent = 'กำลังดึงราคาสด...';
+      badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-300 border border-slate-700';
+    }
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = 'กำลังโหลด...';
+    }
+
+    try {
+      const q = await fetchJson(`/api/orders/quote?symbol=${encodeURIComponent(symbol)}`);
+      if (state.drawerSymbol !== symbol) return;
+      orderLiveQuoteCache = q;
+
+      if ($('order-quote-last')) $('order-quote-last').textContent = q.last > 0 ? `฿${fmtNum(q.last, 2)}` : '—';
+      if ($('order-quote-bid')) $('order-quote-bid').textContent = q.bid > 0 ? `฿${fmtNum(q.bid, 2)}` : '—';
+      if ($('order-quote-offer')) $('order-quote-offer').textContent = q.offer > 0 ? `฿${fmtNum(q.offer, 2)}` : '—';
+      if (timeEl) timeEl.textContent = q.fetched_at ? `อัปเดต ${q.fetched_at}` : '';
+
+      if (q.is_live) {
+        if (badge) {
+          badge.textContent = 'REALTIME (Settrade)';
+          badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40';
+        }
+        if (applyToPrice && q.suggested_buy_price > 0) {
+          applyPriceToOrderForm(q.suggested_buy_price);
+        }
+      } else {
+        if (badge) {
+          badge.textContent = 'DB Close (ไม่พบราคาสด)';
+          badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/40';
+        }
+      }
+    } catch (err) {
+      if (state.drawerSymbol !== symbol) return;
+      console.error('Live quote fetch error:', err);
+      if (badge) {
+        badge.textContent = 'DB Close (ดึงสดไม่สำเร็จ)';
+        badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/40';
+      }
+    } finally {
+      if (refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = '↻ รีเฟรชราคาสด';
+      }
+    }
+  }
 
   function getSetTickSize(price, direction = 1) {
     const checkP = direction > 0 ? price : Math.round((price - 0.0001) * 10000) / 10000;
@@ -2414,8 +2494,14 @@
 
   function initManualOrderForm(snap) {
     resetOrderConfirmStep();
+    orderLiveQuoteCache = null;
     const resEl = $('order-result-banner');
     if (resEl) resEl.className = 'hidden';
+
+    if ($('order-quote-last')) $('order-quote-last').textContent = '—';
+    if ($('order-quote-bid')) $('order-quote-bid').textContent = '—';
+    if ($('order-quote-offer')) $('order-quote-offer').textContent = '—';
+    if ($('order-quote-time')) $('order-quote-time').textContent = '';
 
     if ($('order-price') && isNum(snap.close)) {
       $('order-price').value = Number(snap.close).toFixed(2);
@@ -2428,6 +2514,7 @@
     updateOrderEstimatedCost();
     if (snap.symbol) {
       loadOrderContext(snap.symbol);
+      loadLiveQuote(snap.symbol, { applyToPrice: true });
     }
   }
 

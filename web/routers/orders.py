@@ -1,9 +1,11 @@
 """Manual buy order API endpoints for the Web Dashboard with Telegram reporting."""
 
 import asyncio
+from datetime import datetime
 import html
 import os
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -13,6 +15,7 @@ from telegram.request import HTTPXRequest
 from core.position_tracker import calculate_initial_stop_loss
 from core.tick_utils import get_tick_size_table_payload, round_to_tick
 from execution.order_manager import load_config, place_buy_order
+from execution.settrade_executor import get_realtime_quote
 from risk_manager import is_market_trading_time
 from web.db import get_cursor
 
@@ -40,6 +43,51 @@ async def _send_telegram_html(text: str) -> tuple[bool, Optional[str]]:
     except Exception as exc:
         print(f"[WEB ORDERS] Telegram notify error: {exc}")
         return False, str(exc)
+
+
+def _fetch_live_quote_payload(symbol: str) -> dict:
+    """Fetch live quote (Last, Best Bid, Best Offer) from Settrade API."""
+    sym = symbol.strip().upper()
+    fetched_at = datetime.now(ZoneInfo("Asia/Bangkok")).strftime("%H:%M:%S")
+    try:
+        quote = get_realtime_quote(None, sym) or {}
+    except Exception as exc:
+        return {
+            "symbol": sym,
+            "last": 0.0,
+            "bid": 0.0,
+            "offer": 0.0,
+            "suggested_buy_price": 0.0,
+            "is_live": False,
+            "source": "FALLBACK",
+            "error": str(exc),
+            "fetched_at": fetched_at,
+        }
+
+    last_p = float(quote.get("last", 0.0) or 0.0)
+    bid_p = float(quote.get("bid", 0.0) or 0.0)
+    offer_p = float(quote.get("offer", 0.0) or 0.0)
+    base_buy = offer_p if offer_p > 0 else (last_p if last_p > 0 else 0.0)
+    suggested_buy = round_to_tick(base_buy, mode="nearest") if base_buy > 0 else 0.0
+    is_live = (last_p > 0 or offer_p > 0 or bid_p > 0)
+    return {
+        "symbol": sym,
+        "last": last_p,
+        "bid": bid_p,
+        "offer": offer_p,
+        "suggested_buy_price": suggested_buy,
+        "is_live": is_live,
+        "source": "SETTRADE" if is_live else "UNAVAILABLE",
+        "error": None if is_live else "ไม่พบข้อมูลราคาตลาดสดจาก Settrade API",
+        "fetched_at": fetched_at,
+    }
+
+
+@router.get("/quote")
+async def get_order_live_quote(symbol: str = Query(..., min_length=1, max_length=20)):
+    """Return real-time market quote (Last, Bid, Offer) from Settrade API."""
+    sym = symbol.strip().upper()
+    return await asyncio.to_thread(_fetch_live_quote_payload, sym)
 
 
 @router.get("/context")
@@ -191,6 +239,14 @@ async def submit_manual_buy(payload: BuyOrderRequest):
         is_fixed_price=True,
     )
 
+    live_quote = await asyncio.to_thread(_fetch_live_quote_payload, sym)
+    quote_line = ""
+    if live_quote.get("is_live"):
+        quote_line = (
+            f"• ราคาตลาดสด: <code>{live_quote['last']:.2f}</code> THB "
+            f"(Bid: <code>{live_quote['bid']:.2f}</code> / Offer: <code>{live_quote['offer']:.2f}</code>)\n"
+        )
+
     if exec_res.get("success"):
         actual_price = float(exec_res.get("buy_price", buy_price) or buy_price)
         actual_sl = float(exec_res.get("stop_loss", sl_plan) or sl_plan)
@@ -202,6 +258,7 @@ async def submit_manual_buy(payload: BuyOrderRequest):
             f"✅ <b>ส่งคำสั่งซื้อสำเร็จ [{actual_mode}] (Web Dashboard)</b>\n"
             f"• หุ้น: <b>{html.escape(sym)}</b>\n"
             f"• จำนวน: <code>{payload.volume:,}</code> หุ้น\n"
+            f"{quote_line}"
             f"• ราคาเสนอซื้อ: <code>{actual_price:.2f}</code> THB\n"
             f"• มูลค่าโดยประมาณ: <code>{est_cost:,.2f}</code> THB\n"
             f"• Initial SL: <code>{actual_sl:.2f}</code> THB\n"
